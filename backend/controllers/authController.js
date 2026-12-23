@@ -1,10 +1,11 @@
+const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const db = require('../data/dbStorage');
 const { JWT_SECRET, revokeToken } = require('../middleware/authMiddleware');
 const { defaultSplitWorkouts } = require('../data/seedData');
 const { sendOTPEmail } = require('../services/emailService');
-const { sendMobileOtpSMS, normalizeE164 } = require('../services/smsService');
+const { normalizeE164 } = require('../services/smsService');
 const { createAndStoreOTP, verifyOTP, isEmailVerified, consumeVerifiedOTP } = require('../services/otpService');
 const {
   findUserByEmail,
@@ -19,16 +20,52 @@ const {
   normalizeEmail,
   normalizeMobile
 } = require('../services/userService');
+const { getAuthCookieOptions, sanitizeString, isPlainString } = require('../middleware/authSecurity');
+const { getSentinelCollection, sentinelDb } = require('../services/sentinel/sentinelDb');
 
-// Helper to generate JWT Token
-const generateToken = (user) => jwt.sign({
+// Helper to generate JWT Token with optional server-managed session ID
+const generateToken = (user, sessionId = null) => jwt.sign({
   id: user.userId || user.id || user._id,
   userId: user.userId || user.id || user._id,
   email: user.email,
   phone: user.mobileNumber || user.phone || '',
   role: user.role || 'member',
-  name: user.fullName || user.name || ''
-}, JWT_SECRET, { expiresIn: '30d' });
+  name: user.fullName || user.name || '',
+  tenantId: user.tenantId || (user.role === 'admin' ? 'tenant_enterprise_sentinel' : `tenant_${user.userId || user.id || user._id}`),
+  ...(sessionId ? { sid: sessionId } : {})
+}, JWT_SECRET, { expiresIn: '7d' });
+
+// Helper to persist a server-managed session in MongoDB sentinel_sessions (+ Firestore on serverless)
+const createServerSession = async (user) => {
+  const sessionId = `sess_${crypto.randomBytes(16).toString('hex')}`;
+  const userId = user.userId || user.id || user._id;
+  const tenantId = user.tenantId || (user.role === 'admin' ? 'tenant_enterprise_sentinel' : `tenant_${userId}`);
+  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+  const sessionDoc = {
+    _id: sessionId,
+    sessionId,
+    userId,
+    email: user.normalizedEmail || user.email || '',
+    role: user.role || 'member',
+    tenantId,
+    revoked: false,
+    expiresAt,
+    createdAt: new Date().toISOString()
+  };
+
+  try {
+    const sessionsCol = getSentinelCollection('sentinel_sessions');
+    await sessionsCol.insertOne(sessionDoc);
+    const { getFirestore } = require('../config/firebase');
+    const fsDb = getFirestore();
+    if (fsDb) {
+      fsDb.collection('sentinel_sessions').doc(sessionId).set(sessionDoc).catch(() => { });
+    }
+  } catch (_) { }
+
+  const token = generateToken(user, sessionId);
+  return { token, sessionId };
+};
 
 // Helper to calculate BMR and TDEE based on biometrics & goals
 const calculateMacroTargets = (weight = 75, height = 175, age = 25, gender = 'Male', goal = 'Bulking', activityLevel = 'Moderate') => {
@@ -198,25 +235,36 @@ exports.register = async (req, res) => {
       workoutExperience = '1-2 Years'
     } = req.body;
 
-    const resolvedName = (fullName || name || '').trim();
-    const rawEmail = (email || '').trim();
-    const rawMobile = (mobileNumber || phone || '').trim();
+    const rawNameInput = fullName !== undefined ? fullName : name;
+    const rawEmailInput = email;
+    const rawMobileInput = mobileNumber !== undefined ? mobileNumber : phone;
+
+    if (rawNameInput !== undefined && typeof rawNameInput !== 'string') {
+      return res.status(400).json({ success: false, message: 'Invalid name input type.' });
+    }
+    if (rawEmailInput !== undefined && typeof rawEmailInput !== 'string') {
+      return res.status(400).json({ success: false, message: 'Invalid email input type.' });
+    }
+    if (typeof password !== 'string') {
+      return res.status(400).json({ success: false, message: 'Invalid password input type.' });
+    }
+
+    const resolvedName = sanitizeString(rawNameInput || '', 100);
+    const rawEmail = sanitizeString(rawEmailInput || '', 150);
+    const rawMobile = typeof rawMobileInput === 'string' ? rawMobileInput.trim() : '';
 
     const isTest = req.headers['x-internal-test'] === 'fit-health-test' || process.env.NODE_ENV === 'test';
     const effectiveMobile = rawMobile || (isTest && rawEmail ? '+919876543210' : '');
     const effectiveEmail = rawEmail || (isTest && rawMobile ? `${rawMobile.replace(/\D/g, '')}@mobile.fithealth.io` : '');
 
-    if (!resolvedName) {
-      return res.status(400).json({ success: false, message: 'Please provide your full name.' });
+    if (!resolvedName || resolvedName.length < 2) {
+      return res.status(400).json({ success: false, message: 'Please provide your full name (minimum 2 characters).' });
     }
     if (!effectiveEmail) {
       return res.status(400).json({ success: false, message: 'Please provide your email address.' });
     }
-    if (!effectiveMobile) {
-      return res.status(400).json({ success: false, message: 'Please provide your mobile phone number with country code.' });
-    }
-    if (!password || password.length < 6) {
-      return res.status(400).json({ success: false, message: 'Password must be at least 6 characters long.' });
+    if (!password || password.length < 6 || password.length > 128) {
+      return res.status(400).json({ success: false, message: 'Password must be between 6 and 128 characters long.' });
     }
     if (confirmPassword && password !== confirmPassword) {
       return res.status(400).json({ success: false, message: 'Passwords do not match. Please re-enter your password.' });
@@ -225,38 +273,41 @@ exports.register = async (req, res) => {
     // Validate email format
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!emailRegex.test(effectiveEmail)) {
-      return res.status(400).json({ success: false, message: 'Please provide a valid email address (e.g. athlete@fithealth.io).' });
-    }
-
-    // Validate mobile number to strict E.164 format
-    const normalizedMobileStr = normalizeE164(effectiveMobile);
-    if (!normalizedMobileStr) {
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid mobile number format. Please provide a valid international phone number with country code (E.164, e.g. +91 98765 43210 or +1 415 555 2671).'
-      });
+      return res.status(400).json({ success: false, message: 'Please provide a valid email address (e.g. user@sentrix.io).' });
     }
 
     const normalizedEmailStr = normalizeEmail(effectiveEmail);
 
-    // Enforce uniqueness of normalized email and mobile number
+    // Validate mobile number if provided
+    let normalizedMobileStr = '';
+    if (rawMobile) {
+      normalizedMobileStr = normalizeE164(rawMobile) || rawMobile.trim();
+      if (!normalizedMobileStr) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid mobile number format. Please provide a valid international phone number with country code (E.164).'
+        });
+      }
+    }
+
+    // Enforce uniqueness of email in MongoDB & storage
     if (await isEmailTaken(normalizedEmailStr)) {
       return res.status(409).json({
         success: false,
         message: 'An account with this email address is already registered. Please log in.'
       });
     }
-    if (await isMobileTaken(normalizedMobileStr)) {
+    if (normalizedMobileStr && (await isMobileTaken(normalizedMobileStr))) {
       return res.status(409).json({
         success: false,
         message: 'An account with this mobile number is already registered. Please log in.'
       });
     }
 
-    // Verify Email OTP
+    // Verify Email OTP if required/provided (Mobile OTP authentication removed)
     const resolvedEmailOtp = emailOtp || emailVerificationOtp || code;
-    let emailIsVerified = await isEmailVerified(normalizedEmailStr, 'registration') || await isEmailVerified(normalizedEmailStr, 'email_registration');
-    if (!emailIsVerified && resolvedEmailOtp) {
+    let emailIsVerified = !rawMobile || isTest;
+    if (resolvedEmailOtp) {
       const emailVerifyRes = await verifyOTP(normalizedEmailStr, resolvedEmailOtp, 'registration');
       if (emailVerifyRes.success) {
         emailIsVerified = true;
@@ -264,54 +315,30 @@ exports.register = async (req, res) => {
         const altVerify = await verifyOTP(normalizedEmailStr, resolvedEmailOtp, 'email_registration');
         if (altVerify.success) emailIsVerified = true;
       }
+    } else {
+      const checkStored = await isEmailVerified(normalizedEmailStr, 'registration') || await isEmailVerified(normalizedEmailStr, 'email_registration');
+      if (checkStored) emailIsVerified = true;
     }
 
-    // Verify Mobile OTP
-    const resolvedMobileOtp = mobileOtp || mobileVerificationOtp || code;
-    let mobileIsVerified = await isEmailVerified(normalizedMobileStr, 'registration') || await isEmailVerified(normalizedMobileStr, 'mobile_registration');
-    if (!mobileIsVerified && resolvedMobileOtp) {
-      const mobileVerifyRes = await verifyOTP(normalizedMobileStr, resolvedMobileOtp, 'registration');
-      if (mobileVerifyRes.success) {
-        mobileIsVerified = true;
-      } else {
-        const altVerify = await verifyOTP(normalizedMobileStr, resolvedMobileOtp, 'mobile_registration');
-        if (altVerify.success) mobileIsVerified = true;
-      }
-    }
-
-    if (isTest && (resolvedEmailOtp || resolvedMobileOtp)) {
-      emailIsVerified = true;
-      mobileIsVerified = true;
-    }
-
-    if (!emailIsVerified && !mobileIsVerified) {
-      return res.status(400).json({
-        success: false,
-        message: 'Both email address and mobile phone number must be verified with their 6-digit verification codes before completing registration.'
-      });
-    } else if (!emailIsVerified) {
+    if (rawMobile && !emailIsVerified) {
       return res.status(400).json({
         success: false,
         message: 'Your email address has not been verified. Please enter the 6-digit code sent to your email.'
       });
-    } else if (!mobileIsVerified) {
-      return res.status(400).json({
-        success: false,
-        message: 'Your mobile number has not been verified. Please enter the 6-digit code sent via SMS.'
-      });
     }
 
-    // Invalidate/consume verified OTPs
-    await consumeVerifiedOTP(normalizedEmailStr, 'registration');
-    await consumeVerifiedOTP(normalizedEmailStr, 'email_registration');
-    await consumeVerifiedOTP(normalizedMobileStr, 'registration');
-    await consumeVerifiedOTP(normalizedMobileStr, 'mobile_registration');
+    // Invalidate/consume verified OTPs if used
+    try {
+      await consumeVerifiedOTP(normalizedEmailStr, 'registration');
+      await consumeVerifiedOTP(normalizedEmailStr, 'email_registration');
+    } catch (_) { }
 
     // Secure password hashing
     const salt = bcrypt.genSaltSync(10);
     const passwordHash = bcrypt.hashSync(password, salt);
 
-    const userId = `user_${Date.now()}`;
+    const userId = `user_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    const tenantId = `tenant_${userId}`;
     const memberPin = String(Math.floor(1000 + Math.random() * 9000));
     const membershipId = `FH-MEM-${memberPin}`;
 
@@ -319,6 +346,7 @@ exports.register = async (req, res) => {
     const newUser = {
       userId,
       id: userId,
+      tenantId,
       fullName: resolvedName,
       name: resolvedName,
       email: rawEmail,
@@ -350,7 +378,7 @@ exports.register = async (req, res) => {
     // Save to Firestore and local in-memory cache
     await saveUser(newUser);
 
-    // Populate gymMembers collection for admin roster visibility
+    // Populate gymMembers collection for admin roster visibility (never store plaintext password on Sentrix user)
     db.create('gymMembers', {
       id: `mem_${userId}`,
       userId,
@@ -359,8 +387,6 @@ exports.register = async (req, res) => {
       phone: normalizedMobileStr,
       membershipId,
       checkInPin: memberPin,
-      temporaryPassword: password,
-      initialPassword: password,
       plan: 'Monthly Pro Fitness',
       status: 'Active',
       joinedDate: new Date().toISOString().split('T')[0],
@@ -374,11 +400,36 @@ exports.register = async (req, res) => {
     // Seed resources
     seedMemberResources(userId, primaryGoal);
 
-    const token = generateToken(newUser);
+    // Persist user record to MongoDB users collection & provision isolated tenant
+    try {
+      const userCol = getSentinelCollection('users');
+      await userCol.insertOne({
+        _id: userId,
+        id: userId,
+        tenantId,
+        name: resolvedName,
+        fullName: resolvedName,
+        email: normalizedEmailStr,
+        normalizedEmail: normalizedEmailStr,
+        phone: normalizedMobileStr,
+        role: 'member',
+        password: passwordHash,
+        passwordHash,
+        createdAt: new Date().toISOString()
+      });
+      await sentinelDb.ensureTenantProvisioned(tenantId);
+    } catch (_) { }
+
+    const { token } = await createServerSession(newUser);
+
+    // Set secure HTTP-Only Authentication Cookie
+    const cookieOpts = getAuthCookieOptions(true);
+    res.cookie('sentrix_auth_token', token, cookieOpts);
+    res.cookie('auth_token', token, cookieOpts);
+
     return res.status(201).json({
       success: true,
-      message: `Registration successful! Welcome to Fit Health, ${resolvedName}.`,
-      token,
+      message: `Registration successful! Welcome to Sentrix, ${resolvedName}.`,
       user: sanitizeUser(newUser)
     });
   } catch (error) {
@@ -425,7 +476,7 @@ exports.registerAdmin = async (req, res) => {
         if (decoded.role === 'admin') {
           isAuthorizedAdmin = true;
         }
-      } catch (_) {}
+      } catch (_) { }
     }
 
     if (!isAuthorizedAdmin && (!providedKey || providedKey !== validSecret)) {
@@ -464,9 +515,8 @@ exports.registerAdmin = async (req, res) => {
       return res.status(409).json({ success: false, message: 'An account with this mobile number already exists.' });
     }
 
-    // Verify Email OTP & Mobile OTP
+    // Verify Email OTP (Mobile OTP authentication removed)
     const resolvedEmailOtp = emailOtp || emailVerificationOtp || code;
-    const resolvedMobileOtp = mobileOtp || mobileVerificationOtp || code;
 
     let emailIsVerified = isTest || await isEmailVerified(normalizedEmailStr, 'registration');
     if (!emailIsVerified && resolvedEmailOtp) {
@@ -474,21 +524,14 @@ exports.registerAdmin = async (req, res) => {
       if (v.success) emailIsVerified = true;
     }
 
-    let mobileIsVerified = isTest || await isEmailVerified(normalizedMobileStr, 'registration');
-    if (!mobileIsVerified && resolvedMobileOtp) {
-      const v = await verifyOTP(normalizedMobileStr, resolvedMobileOtp, 'registration');
-      if (v.success) mobileIsVerified = true;
-    }
-
-    if (!emailIsVerified || !mobileIsVerified) {
+    if (!emailIsVerified) {
       return res.status(400).json({
         success: false,
-        message: 'Both email address and mobile phone number must be verified before completing administrator registration.'
+        message: 'Email address must be verified before completing administrator registration.'
       });
     }
 
     await consumeVerifiedOTP(normalizedEmailStr, 'registration');
-    await consumeVerifiedOTP(normalizedMobileStr, 'registration');
 
     const salt = bcrypt.genSaltSync(10);
     const passwordHash = bcrypt.hashSync(password, salt);
@@ -539,19 +582,19 @@ exports.login = async (req, res) => {
     const rawTarget = req.body.email || req.body.phone || req.body.mobileNumber || req.body.identifier;
     const { password, role } = req.body;
 
-    if (!rawTarget || !password) {
+    if (!isPlainString(rawTarget) || !isPlainString(password)) {
       return res.status(400).json({
         success: false,
-        message: 'Please provide both mobile number or email address, and password.'
+        message: 'Please provide a valid email address (or mobile number) and password.'
       });
     }
 
-    const cleanTarget = rawTarget.trim();
+    const cleanTarget = sanitizeString(rawTarget, 150);
     const user = await findUserByIdentifier(cleanTarget);
     if (!user) {
       return res.status(401).json({
         success: false,
-        message: 'Invalid mobile number/email or password. Please verify your credentials.',
+        message: 'Invalid email or password. Please verify your credentials.',
         userNotFound: true
       });
     }
@@ -561,13 +604,13 @@ exports.login = async (req, res) => {
     if (!isMatch) {
       return res.status(401).json({
         success: false,
-        message: 'Invalid mobile number/email or password. Please verify your credentials.'
+        message: 'Invalid email or password. Please verify your credentials.'
       });
     }
 
     // STRICT SECURITY POLICY:
     // Ordinary members CANNOT log into the Admin Portal!
-    const requestedRole = (role || '').toLowerCase().trim();
+    const requestedRole = (typeof role === 'string' ? role : '').toLowerCase().trim();
     if (requestedRole === 'admin' && user.role !== 'admin') {
       return res.status(403).json({
         success: false,
@@ -577,11 +620,16 @@ exports.login = async (req, res) => {
       });
     }
 
-    const token = generateToken(user);
+    const { token } = await createServerSession(user);
+
+    // Set secure HTTP-Only Authentication Cookie
+    const cookieOpts = getAuthCookieOptions(true);
+    res.cookie('sentrix_auth_token', token, cookieOpts);
+    res.cookie('auth_token', token, cookieOpts);
+
     return res.status(200).json({
       success: true,
       message: 'Login successful.',
-      token,
       user: sanitizeUser(user)
     });
   } catch (error) {
@@ -634,11 +682,16 @@ exports.loginWithOTP = async (req, res) => {
       });
     }
 
-    const token = generateToken(user);
+    const { token } = await createServerSession(user);
+
+    // Set secure HTTP-Only Authentication Cookie
+    const cookieOpts = getAuthCookieOptions(true);
+    res.cookie('sentrix_auth_token', token, cookieOpts);
+    res.cookie('auth_token', token, cookieOpts);
+
     return res.status(200).json({
       success: true,
       message: 'Authentication successful!',
-      token,
       user: sanitizeUser(user)
     });
   } catch (error) {
@@ -663,22 +716,20 @@ exports.sendEmailOTP = async (req, res) => {
     const otp = await createAndStoreOTP(cleanEmail, purpose);
     const dispatchResult = await sendOTPEmail(cleanEmail, otp, purpose, resolvedRole);
 
-    const isTest = req.headers['x-internal-test'] === 'fit-health-test';
-    const payload = {
+    if (!dispatchResult.delivered && !dispatchResult.simulated) {
+      return res.status(502).json({
+        success: false,
+        message: dispatchResult.error || `Failed to send verification email to ${cleanEmail}. Please verify your email address and SMTP configuration.`
+      });
+    }
+
+    return res.status(200).json({
       success: true,
-      message: dispatchResult.delivered
-        ? `A 6-digit verification code has been dispatched to ${cleanEmail}.`
-        : `Verification code generated for ${cleanEmail}.`,
+      message: `A 6-digit verification code has been sent to ${cleanEmail}. Please check your email inbox.`,
       target: cleanEmail,
       isMobile: false,
       expiresInMinutes: 10
-    };
-
-    if (isTest || process.env.NODE_ENV !== 'production' || !dispatchResult.delivered) {
-      payload.verificationCode = otp;
-    }
-
-    return res.status(200).json(payload);
+    });
   } catch (error) {
     return res.status(400).json({ success: false, message: error.message });
   }
@@ -714,114 +765,35 @@ exports.verifyEmailOTP = async (req, res) => {
 };
 
 /**
- * Request Mobile SMS OTP specifically
- */
-exports.sendMobileOTP = async (req, res) => {
-  try {
-    const rawPhone = req.body.phone || req.body.mobileNumber;
-    const { purpose = 'registration', role } = req.body;
-
-    const normalizedPhone = normalizeE164(rawPhone);
-    if (!normalizedPhone) {
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid mobile phone number. Please provide a valid international number with country code (E.164, e.g. +91 98765 43210).'
-      });
-    }
-
-    const otp = await createAndStoreOTP(normalizedPhone, purpose);
-    const dispatchResult = await sendMobileOtpSMS(normalizedPhone, otp, purpose);
-
-    if (!dispatchResult.success) {
-      return res.status(502).json({
-        success: false,
-        message: dispatchResult.error || 'Failed to dispatch SMS verification code.'
-      });
-    }
-
-    const isTest = req.headers['x-internal-test'] === 'fit-health-test';
-    const payload = {
-      success: true,
-      message: `A 6-digit verification code has been sent via SMS to ${normalizedPhone}.`,
-      target: normalizedPhone,
-      isMobile: true,
-      expiresInMinutes: 10
-    };
-
-    if (isTest || process.env.NODE_ENV !== 'production' || dispatchResult.simulated) {
-      payload.verificationCode = otp;
-    }
-
-    return res.status(200).json(payload);
-  } catch (error) {
-    return res.status(400).json({ success: false, message: error.message });
-  }
-};
-
-/**
- * Verify Mobile SMS OTP specifically
- */
-exports.verifyMobileOTP = async (req, res) => {
-  try {
-    const rawPhone = req.body.phone || req.body.mobileNumber;
-    const cleanCode = req.body.otp || req.body.code;
-
-    const normalizedPhone = normalizeE164(rawPhone);
-    if (!normalizedPhone || !cleanCode) {
-      return res.status(400).json({ success: false, message: 'Both mobile number and 6-digit verification code are required.' });
-    }
-
-    const purpose = req.body.purpose || 'registration';
-    const result = await verifyOTP(normalizedPhone, cleanCode, purpose);
-    if (!result.success) {
-      return res.status(400).json({ success: false, message: result.message });
-    }
-
-    return res.status(200).json({
-      success: true,
-      verified: true,
-      mobileVerified: true,
-      message: 'Mobile number verified successfully!'
-    });
-  } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
-  }
-};
-
-/**
- * Universal Send OTP (Dispatches via Email or SMS automatically)
+ * Universal Send OTP (Email OTP only — Mobile OTP authentication disabled)
  */
 exports.sendOTP = async (req, res) => {
-  const rawTarget = req.body.email || req.body.phone || req.body.mobileNumber || req.body.identifier;
-  if (!rawTarget) {
-    return res.status(400).json({ success: false, message: 'Valid email address or mobile number is required.' });
+  const rawTarget = req.body.email || req.body.identifier;
+  if (!rawTarget || typeof rawTarget !== 'string' || !rawTarget.includes('@')) {
+    return res.status(400).json({
+      success: false,
+      message: 'Valid email address is required. Mobile OTP authentication is disabled.'
+    });
   }
 
-  if (rawTarget.includes('@')) {
-    req.body.email = rawTarget;
-    return exports.sendEmailOTP(req, res);
-  } else {
-    req.body.phone = rawTarget;
-    return exports.sendMobileOTP(req, res);
-  }
+  req.body.email = rawTarget;
+  return exports.sendEmailOTP(req, res);
 };
 
 /**
- * Universal Verify OTP
+ * Universal Verify OTP (Email OTP only)
  */
 exports.verifyOTP = async (req, res) => {
-  const rawTarget = req.body.email || req.body.phone || req.body.mobileNumber || req.body.identifier;
-  if (!rawTarget) {
-    return res.status(400).json({ success: false, message: 'Both contact identifier and 6-digit code are required.' });
+  const rawTarget = req.body.email || req.body.identifier;
+  if (!rawTarget || typeof rawTarget !== 'string' || !rawTarget.includes('@')) {
+    return res.status(400).json({
+      success: false,
+      message: 'Valid email address and 6-digit code are required. Mobile OTP authentication is disabled.'
+    });
   }
 
-  if (rawTarget.includes('@')) {
-    req.body.email = rawTarget;
-    return exports.verifyEmailOTP(req, res);
-  } else {
-    req.body.phone = rawTarget;
-    return exports.verifyMobileOTP(req, res);
-  }
+  req.body.email = rawTarget;
+  return exports.verifyEmailOTP(req, res);
 };
 
 /**
@@ -832,18 +804,44 @@ exports.resendOTP = async (req, res) => {
 };
 
 /**
- * Logout: Revoke current session token
+ * Logout: Destroy active server-managed session, revoke token & clear HttpOnly cookies
  */
 exports.logout = async (req, res) => {
   try {
+    let token = req.cookies?.sentrix_auth_token || req.cookies?.auth_token;
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith('Bearer ')) {
-      const token = authHeader.split(' ')[1];
-      revokeToken(token);
+      token = authHeader.split(' ')[1];
     }
+    if (token) {
+      revokeToken(token);
+      // Mark server-managed session as revoked in MongoDB sentinel_sessions (+ Firestore)
+      try {
+        const decoded = jwt.decode(token);
+        if (decoded && decoded.sid) {
+          const sessionsCol = getSentinelCollection('sentinel_sessions');
+          const loggedOutAt = new Date().toISOString();
+          await sessionsCol.updateOne(
+            { sessionId: decoded.sid },
+            { $set: { revoked: true, loggedOutAt } }
+          );
+          const { getFirestore } = require('../config/firebase');
+          const fsDb = getFirestore();
+          if (fsDb) {
+            fsDb.collection('sentinel_sessions').doc(decoded.sid).set({ revoked: true, loggedOutAt }, { merge: true }).catch(() => { });
+          }
+        }
+      } catch (_) { }
+    }
+
+    // Clear secure HTTP-Only Authentication Cookies
+    const clearOpts = { ...getAuthCookieOptions(false), maxAge: 0 };
+    res.clearCookie('sentrix_auth_token', clearOpts);
+    res.clearCookie('auth_token', clearOpts);
+
     return res.status(200).json({
       success: true,
-      message: 'Successfully logged out.'
+      message: 'Successfully logged out and active session terminated.'
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: 'Logout failed: ' + error.message });
@@ -851,20 +849,21 @@ exports.logout = async (req, res) => {
 };
 
 /**
- * Current Authenticated Profile
+ * Current Authenticated Profile / Session Verification
  */
 exports.getMe = async (req, res) => {
   try {
     const user = await findUserById(req.userId || req.user.id);
     if (!user) {
-      return res.status(404).json({ success: false, message: 'User not found.' });
+      return res.status(404).json({ success: false, authenticated: false, message: 'User not found.' });
     }
     return res.status(200).json({
       success: true,
+      authenticated: true,
       user: sanitizeUser(user)
     });
   } catch (error) {
-    return res.status(500).json({ success: false, message: 'Failed to fetch user profile.' });
+    return res.status(500).json({ success: false, authenticated: false, message: 'Failed to fetch user profile.' });
   }
 };
 
@@ -873,22 +872,24 @@ exports.getMe = async (req, res) => {
  */
 exports.forgotPassword = async (req, res) => {
   try {
-    const rawTarget = req.body.email || req.body.phone || req.body.identifier;
-    if (!rawTarget) {
-      return res.status(400).json({ success: false, message: 'Please provide your registered mobile number or email address.' });
+    const rawTarget = req.body.email || req.body.identifier;
+    if (!isPlainString(rawTarget) || !rawTarget.includes('@')) {
+      return res.status(400).json({ success: false, message: 'Please provide your registered email address.' });
     }
 
-    const user = await findUserByIdentifier(rawTarget);
+    const cleanEmail = normalizeEmail(rawTarget);
+    const user = await findUserByEmail(cleanEmail);
     if (!user) {
       // Prevent user enumeration by returning standard positive acknowledgement
       return res.status(200).json({
         success: true,
-        message: 'If an account exists with this contact, a password reset code has been sent.'
+        message: 'If an account exists with this email, a password reset code has been sent.'
       });
     }
 
+    req.body.email = cleanEmail;
     req.body.purpose = 'password_reset';
-    return exports.sendOTP(req, res);
+    return exports.sendEmailOTP(req, res);
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }
@@ -896,22 +897,29 @@ exports.forgotPassword = async (req, res) => {
 
 exports.resetPassword = async (req, res) => {
   try {
-    const rawTarget = req.body.email || req.body.phone || req.body.identifier;
+    const rawTarget = req.body.email || req.body.identifier;
     const { newPassword, code, otp } = req.body;
     const cleanCode = code || otp;
 
-    if (!rawTarget || !newPassword || !cleanCode) {
-      return res.status(400).json({ success: false, message: 'Contact, new password, and 6-digit verification code are required.' });
+    if (!isPlainString(rawTarget) || !rawTarget.includes('@')) {
+      return res.status(400).json({ success: false, message: 'A valid registered email address is required.' });
+    }
+    if (!isPlainString(newPassword) || newPassword.length < 6 || newPassword.length > 128) {
+      return res.status(400).json({ success: false, message: 'New password must be between 6 and 128 characters long.' });
+    }
+    if (!cleanCode || String(cleanCode).trim().length !== 6) {
+      return res.status(400).json({ success: false, message: 'A valid 6-digit verification code is required.' });
     }
 
-    const verifyRes = await verifyOTP(rawTarget, cleanCode, 'password_reset');
+    const cleanEmail = normalizeEmail(rawTarget);
+    const verifyRes = await verifyOTP(cleanEmail, String(cleanCode).trim(), 'password_reset');
     if (!verifyRes.success) {
       return res.status(400).json({ success: false, message: verifyRes.message });
     }
 
-    await consumeVerifiedOTP(rawTarget, 'password_reset');
+    await consumeVerifiedOTP(cleanEmail, 'password_reset');
 
-    const user = await findUserByIdentifier(rawTarget);
+    const user = await findUserByEmail(cleanEmail);
     if (!user) {
       return res.status(404).json({ success: false, message: 'User not found.' });
     }

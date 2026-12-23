@@ -34,6 +34,7 @@ import { GymFeesPage } from './pages/GymFeesPage';
 import { AddGymMemberPage } from './pages/AddGymMemberPage';
 import { GymMembersPage } from './pages/GymMembersPage';
 import { SentinelOpsPage } from './pages/SentinelOpsPage';
+import { SentinelAuthGate } from './components/sentinel/SentinelAuthGate';
 
 const AppNavigator = () => {
   const { isAuthenticated, loading, user } = useAuth();
@@ -77,11 +78,18 @@ const AppNavigator = () => {
     );
   }
 
-  // Direct SentinelOps View (accessible seamlessly unauthenticated or authenticated)
+  // Protected Sentrix / SentinelOps View:
+  // Redirects unauthenticated visitors to Sentrix Login, preserves authenticated sessions on refresh
   if (authView === 'sentinel') {
+    if (!isAuthenticated) {
+      return <SentinelAuthGate onBack={() => setAuthView('landing')} />;
+    }
     return (
       <div style={{ width: '100vw', height: '100vh', background: '#070b13', overflow: 'hidden' }}>
-        <SentinelOpsPage onBack={() => setAuthView('landing')} />
+        <SentinelOpsPage
+          onBack={() => setAuthView('landing')}
+          onLoggedOut={() => setAuthView('sentinel')}
+        />
       </div>
     );
   }
@@ -102,6 +110,11 @@ const AppNavigator = () => {
             onAdminLogin={() => {
               setAuthRole('admin');
               setAuthView('login');
+            }}
+            onForgotPassword={(email, role) => {
+              if (email && email.includes('@')) setForgotEmail(email);
+              if (role) setAuthRole(role);
+              setAuthView('forgot');
             }}
             onOpenSentinel={() => setAuthView('sentinel')}
           />

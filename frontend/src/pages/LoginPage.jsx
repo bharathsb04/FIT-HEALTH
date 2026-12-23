@@ -77,27 +77,17 @@ export const LoginPage = ({
   const [showSignupConfirmPass, setShowSignupConfirmPass] = useState(false);
   const [adminInviteCode, setAdminInviteCode] = useState('');
 
-  // Email OTP state
+  // Email OTP state (Mobile OTP authentication removed)
   const [emailOtpSent, setEmailOtpSent] = useState(false);
   const [emailOtpCode, setEmailOtpCode] = useState('');
   const [emailVerified, setEmailVerified] = useState(false);
   const [sendingEmailOtp, setSendingEmailOtp] = useState(false);
   const [verifyingEmailOtp, setVerifyingEmailOtp] = useState(false);
-  const [emailCodeHint, setEmailCodeHint] = useState('');
   const [emailCooldown, setEmailCooldown] = useState(0);
-
-  // Mobile SMS OTP state
-  const [mobileOtpSent, setMobileOtpSent] = useState(false);
-  const [mobileOtpCode, setMobileOtpCode] = useState('');
-  const [mobileVerified, setMobileVerified] = useState(false);
-  const [sendingMobileOtp, setSendingMobileOtp] = useState(false);
-  const [verifyingMobileOtp, setVerifyingMobileOtp] = useState(false);
-  const [mobileCodeHint, setMobileCodeHint] = useState('');
-  const [mobileCooldown, setMobileCooldown] = useState(0);
 
   const [signupSubmitting, setSignupSubmitting] = useState(false);
 
-  // Cooldown timers
+  // Cooldown timer
   useEffect(() => {
     if (emailCooldown > 0) {
       const timer = setTimeout(() => setEmailCooldown(c => c - 1), 1000);
@@ -105,15 +95,8 @@ export const LoginPage = ({
     }
   }, [emailCooldown]);
 
-  useEffect(() => {
-    if (mobileCooldown > 0) {
-      const timer = setTimeout(() => setMobileCooldown(c => c - 1), 1000);
-      return () => clearTimeout(timer);
-    }
-  }, [mobileCooldown]);
-
   /* ─── Login State ─── */
-  const [authMethod, setAuthMethod] = useState('password'); // 'password' | 'email_otp' | 'mobile_otp'
+  const [authMethod, setAuthMethod] = useState('password'); // 'password' | 'email_otp'
   const [loginIdentifier, setLoginIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showLoginPass, setShowLoginPass] = useState(false);
@@ -122,16 +105,7 @@ export const LoginPage = ({
   const [loginEmail, setLoginEmail] = useState('');
   const [emailLoginOtpSent, setEmailLoginOtpSent] = useState(false);
   const [emailLoginOtpCode, setEmailLoginOtpCode] = useState('');
-  const [emailLoginCodeHint, setEmailLoginCodeHint] = useState('');
   const [sendingEmailLoginOtp, setSendingEmailLoginOtp] = useState(false);
-
-  // Mobile OTP Login
-  const [loginCountryCode, setLoginCountryCode] = useState('+91');
-  const [loginPhone, setLoginPhone] = useState('');
-  const [mobileLoginOtpSent, setMobileLoginOtpSent] = useState(false);
-  const [mobileLoginOtpCode, setMobileLoginOtpCode] = useState('');
-  const [mobileLoginCodeHint, setMobileLoginCodeHint] = useState('');
-  const [sendingMobileLoginOtp, setSendingMobileLoginOtp] = useState(false);
 
   const [destinationTab, setDestinationTab] = useState('nutrition');
   const [loading, setLoading] = useState(false);
@@ -158,12 +132,7 @@ export const LoginPage = ({
       const res = await api.sendEmailOTP(cleanEmail, 'registration', role);
       setEmailOtpSent(true);
       setEmailCooldown(60);
-      if (res?.verificationCode) {
-        setEmailCodeHint(String(res.verificationCode));
-      } else {
-        setEmailCodeHint('');
-      }
-      showToast(res?.message || `6-digit verification code dispatched to ${cleanEmail}`, 'success');
+      showToast(res?.message || `6-digit verification code sent to ${cleanEmail}. Check your email inbox.`, 'success');
     } catch (err) {
       setError(err.message || 'Failed to send email verification code.');
       showToast(err.message || 'Email dispatch failed', 'error');
@@ -193,57 +162,6 @@ export const LoginPage = ({
       setError(err.message || 'Invalid or expired email verification code.');
     } finally {
       setVerifyingEmailOtp(false);
-    }
-  };
-
-  const handleSendMobileOTP = async () => {
-    const fullPhone = getFullSignupPhone();
-    const digits = signupMobile.replace(/\D/g, '');
-    if (!digits || digits.length < 8) {
-      setError('Please enter a valid mobile number with at least 8 digits.');
-      return;
-    }
-    setSendingMobileOtp(true);
-    setError('');
-    try {
-      const res = await api.sendMobileOTP(fullPhone, 'registration', role);
-      setMobileOtpSent(true);
-      setMobileCooldown(60);
-      if (res?.verificationCode) {
-        setMobileCodeHint(String(res.verificationCode));
-      } else {
-        setMobileCodeHint('');
-      }
-      showToast(res?.message || `SMS verification code sent to ${fullPhone}`, 'success');
-    } catch (err) {
-      setError(err.message || 'Failed to dispatch SMS verification code.');
-      showToast(err.message || 'SMS dispatch failed', 'error');
-    } finally {
-      setSendingMobileOtp(false);
-    }
-  };
-
-  const handleVerifyMobileOTP = async () => {
-    const fullPhone = getFullSignupPhone();
-    const code = mobileOtpCode.trim();
-    if (!code || code.length !== 6) {
-      setError('Please enter the 6-digit SMS code received on your mobile.');
-      return;
-    }
-    setVerifyingMobileOtp(true);
-    setError('');
-    try {
-      const res = await api.verifyMobileOTP(fullPhone, code, 'registration');
-      if (res.success) {
-        setMobileVerified(true);
-        showToast('✓ Mobile number successfully verified via SMS!', 'success');
-      } else {
-        setError(res.message || 'Mobile verification failed.');
-      }
-    } catch (err) {
-      setError(err.message || 'Invalid or expired SMS verification code.');
-    } finally {
-      setVerifyingMobileOtp(false);
     }
   };
 
@@ -294,26 +212,8 @@ export const LoginPage = ({
         } catch (_) {}
       }
 
-      // Auto-verify mobile OTP if user entered 6 digits without clicking verify
-      let isMobileDone = mobileVerified;
-      if (!isMobileDone && mobileOtpCode.trim().length === 6) {
-        try {
-          const vMobile = await api.verifyMobileOTP(fullPhone, mobileOtpCode.trim(), 'registration');
-          if (vMobile.success) {
-            isMobileDone = true;
-            setMobileVerified(true);
-          }
-        } catch (_) {}
-      }
-
-      if (!isEmailDone && !isMobileDone) {
-        throw new Error('Both email address and mobile number must be verified with their 6-digit verification codes before completing registration.');
-      }
       if (!isEmailDone) {
         throw new Error('Please enter the 6-digit verification code sent to your email.');
-      }
-      if (!isMobileDone) {
-        throw new Error('Please enter the 6-digit SMS verification code sent to your mobile phone.');
       }
 
       const payload = {
@@ -325,7 +225,6 @@ export const LoginPage = ({
         password: signupPassword,
         confirmPassword: signupConfirmPassword,
         emailOtp: emailOtpCode.trim(),
-        mobileOtp: mobileOtpCode.trim(),
         role,
         ...(role === 'admin' && {
           adminInviteCode: adminInviteCode.trim(),
@@ -405,12 +304,7 @@ export const LoginPage = ({
     try {
       const res = await api.sendEmailOTP(clean, 'login', role);
       setEmailLoginOtpSent(true);
-      if (res?.verificationCode) {
-        setEmailLoginCodeHint(String(res.verificationCode));
-      } else {
-        setEmailLoginCodeHint('');
-      }
-      showToast(res?.message || `6-digit authentication code dispatched to ${clean}!`, 'success');
+      showToast(res?.message || `6-digit authentication code sent to ${clean}. Please check your email inbox.`, 'success');
     } catch (err) {
       setError(err.message || 'Failed to dispatch email login code.');
     } finally {
@@ -442,68 +336,6 @@ export const LoginPage = ({
       }
     } catch (err) {
       setError(err.message || 'Email authentication failed.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const getFullLoginPhone = () => {
-    const raw = loginPhone.trim();
-    if (!raw) return '';
-    if (raw.startsWith('+')) return raw.replace(/[\s\-]/g, '');
-    const cleanDigits = raw.replace(/\D/g, '');
-    return `${loginCountryCode}${cleanDigits}`;
-  };
-
-  const handleSendMobileLoginOTP = async () => {
-    const fullPhone = getFullLoginPhone();
-    const digits = loginPhone.replace(/\D/g, '');
-    if (!digits || digits.length < 8) {
-      setError('Please enter a valid mobile number.');
-      return;
-    }
-    setSendingMobileLoginOtp(true);
-    setError('');
-    try {
-      const res = await api.sendMobileOTP(fullPhone, 'login', role);
-      setMobileLoginOtpSent(true);
-      if (res?.verificationCode) {
-        setMobileLoginCodeHint(String(res.verificationCode));
-      } else {
-        setMobileLoginCodeHint('');
-      }
-      showToast(res?.message || `SMS authentication code sent to ${fullPhone}!`, 'success');
-    } catch (err) {
-      setError(err.message || 'Failed to dispatch SMS login code.');
-    } finally {
-      setSendingMobileLoginOtp(false);
-    }
-  };
-
-  const handleMobileOTPLogin = async (e) => {
-    if (e) e.preventDefault();
-    const fullPhone = getFullLoginPhone();
-    const code = mobileLoginOtpCode.trim();
-    if (!fullPhone || code.length !== 6) {
-      setError('Please enter your mobile number and the 6-digit SMS code.');
-      return;
-    }
-    setLoading(true);
-    setError('');
-    try {
-      const res = await loginWithOTP(fullPhone, code, role);
-      if (role === 'admin' && res?.user?.role !== 'admin') {
-        throw new Error('Security Alert: Access denied. Member credentials cannot be used to log in to the Admin Portal. Please switch to the Member Login tab.');
-      }
-      setLoggedInUser(res?.user || { phone: fullPhone });
-      if (role === 'admin') {
-        setActiveTab('admin');
-        showToast('Administrator authenticated via SMS Code!', 'success');
-      } else {
-        setStep(2);
-      }
-    } catch (err) {
-      setError(err.message || 'SMS authentication failed.');
     } finally {
       setLoading(false);
     }
@@ -1170,13 +1002,8 @@ export const LoginPage = ({
                   <div style={{ marginTop: '8px', padding: '10px', background: 'var(--bg-surface)', borderRadius: '10px', border: '1px solid var(--border-color)' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
                       <span style={{ fontSize: '11px', color: 'var(--cyan)', fontWeight: 700 }}>
-                        Enter 6-Digit Email Code:
+                        Enter 6-Digit Code Sent to Your Email:
                       </span>
-                      {emailCodeHint && (
-                        <span onClick={() => setEmailOtpCode(emailCodeHint)} style={{ fontSize: '10px', color: 'var(--primary)', cursor: 'pointer', textDecoration: 'underline' }}>
-                          Autofill {emailCodeHint}
-                        </span>
-                      )}
                     </div>
                     <div style={{ display: 'flex', gap: '8px' }}>
                       <input
@@ -1202,15 +1029,10 @@ export const LoginPage = ({
                 )}
               </div>
 
-              {/* 3. Mobile Number & SMS Verification */}
+              {/* 3. Mobile Number (No SMS OTP required) */}
               <div className="form-group">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
                   <label className="form-label" style={{ margin: 0 }}>Mobile Number (with country code) *</label>
-                  {mobileVerified ? (
-                    <span style={{ fontSize: '11px', color: 'var(--primary)', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                      <CheckCircle2 size={13} /> Verified
-                    </span>
-                  ) : null}
                 </div>
                 <div style={{ display: 'flex', gap: '6px' }}>
                   <select
@@ -1229,60 +1051,13 @@ export const LoginPage = ({
                       className="form-input"
                       placeholder="e.g. 9876543210"
                       value={signupMobile}
-                      onChange={(e) => { setSignupMobile(e.target.value); setMobileVerified(false); }}
+                      onChange={(e) => setSignupMobile(e.target.value)}
                       style={{ paddingLeft: '38px' }}
                       required
                     />
                     <Smartphone size={15} color="var(--text-muted)" style={{ position: 'absolute', left: '12px', top: '14px' }} />
                   </div>
-                  {!mobileVerified && (
-                    <button
-                      type="button"
-                      onClick={handleSendMobileOTP}
-                      disabled={sendingMobileOtp || mobileCooldown > 0}
-                      className="btn btn-secondary"
-                      style={{ height: '44px', whiteSpace: 'nowrap', fontSize: '11px', fontWeight: 800, padding: '0 12px' }}
-                    >
-                      {sendingMobileOtp ? 'Sending...' : mobileCooldown > 0 ? `Resend (${mobileCooldown}s)` : mobileOtpSent ? 'Resend SMS' : 'Send SMS OTP'}
-                    </button>
-                  )}
                 </div>
-
-                {/* Mobile SMS OTP Input Box */}
-                {mobileOtpSent && !mobileVerified && (
-                  <div style={{ marginTop: '8px', padding: '10px', background: 'var(--bg-surface)', borderRadius: '10px', border: '1px solid var(--border-color)' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                      <span style={{ fontSize: '11px', color: 'var(--cyan)', fontWeight: 700 }}>
-                        Enter 6-Digit SMS Code:
-                      </span>
-                      {mobileCodeHint && (
-                        <span onClick={() => setMobileOtpCode(mobileCodeHint)} style={{ fontSize: '10px', color: 'var(--primary)', cursor: 'pointer', textDecoration: 'underline' }}>
-                          Autofill {mobileCodeHint}
-                        </span>
-                      )}
-                    </div>
-                    <div style={{ display: 'flex', gap: '8px' }}>
-                      <input
-                        type="text"
-                        maxLength={6}
-                        className="form-input"
-                        placeholder="6-digit SMS code"
-                        value={mobileOtpCode}
-                        onChange={(e) => setMobileOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                        style={{ textAlign: 'center', letterSpacing: '4px', fontWeight: 800 }}
-                      />
-                      <button
-                        type="button"
-                        onClick={handleVerifyMobileOTP}
-                        disabled={verifyingMobileOtp || mobileOtpCode.length !== 6}
-                        className="btn btn-primary"
-                        style={{ height: '44px', padding: '0 14px', fontSize: '11px', fontWeight: 800 }}
-                      >
-                        {verifyingMobileOtp ? 'Verifying...' : 'Verify SMS'}
-                      </button>
-                    </div>
-                  </div>
-                )}
               </div>
 
               {/* 4. Password */}
@@ -1410,9 +1185,9 @@ export const LoginPage = ({
               </span>
             </div>
 
-            {/* Auth Method 3-Option Switcher: Password vs Email OTP vs Mobile OTP */}
+            {/* Auth Method 2-Option Switcher: Password vs Email OTP */}
             <div style={{
-              display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '4px',
+              display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px',
               background: 'var(--bg-primary)', padding: '3px',
               borderRadius: '10px', marginBottom: '16px', border: '1px solid var(--border-color)'
             }}>
@@ -1443,20 +1218,6 @@ export const LoginPage = ({
               >
                 <Mail size={12} />
                 <span>Email OTP</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setAuthMethod('mobile_otp'); setError(''); }}
-                style={{
-                  padding: '8px 4px', borderRadius: '7px', border: 'none',
-                  background: authMethod === 'mobile_otp' ? 'var(--bg-surface)' : 'transparent',
-                  color: authMethod === 'mobile_otp' ? (role === 'admin' ? 'var(--amber)' : 'var(--primary)') : 'var(--text-muted)',
-                  fontWeight: 700, fontSize: '11px', cursor: 'pointer',
-                  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px'
-                }}
-              >
-                <Smartphone size={12} />
-                <span>Mobile OTP</span>
               </button>
             </div>
 
@@ -1500,7 +1261,7 @@ export const LoginPage = ({
                     <label className="form-label" style={{ margin: 0 }}>Password *</label>
                     <button
                       type="button"
-                      onClick={() => onSwitchToForgot(loginIdentifier, role)}
+                      onClick={() => onSwitchToForgot && onSwitchToForgot(loginIdentifier, role)}
                       style={{ fontSize: '12px', color: role === 'admin' ? '#f59e0b' : 'var(--cyan)', fontWeight: 600, background: 'none', border: 'none', cursor: 'pointer' }}
                     >
                       Forgot?
@@ -1647,29 +1408,6 @@ export const LoginPage = ({
                         </button>
                       </div>
 
-                      {emailLoginCodeHint && (
-                        <div
-                          onClick={() => setEmailLoginOtpCode(emailLoginCodeHint)}
-                          style={{
-                            padding: '8px 12px',
-                            borderRadius: '8px',
-                            background: 'rgba(6, 182, 212, 0.15)',
-                            border: '1px dashed var(--cyan)',
-                            color: 'var(--cyan)',
-                            fontSize: '12px',
-                            fontWeight: 700,
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            marginBottom: '10px'
-                          }}
-                        >
-                          <span>💡 Code sent: <strong>{emailLoginCodeHint}</strong></span>
-                          <span style={{ fontSize: '10px', textDecoration: 'underline' }}>Tap to Autofill</span>
-                        </div>
-                      )}
-
                       <OtpPinInput
                         value={emailLoginOtpCode}
                         onChange={setEmailLoginOtpCode}
@@ -1690,116 +1428,6 @@ export const LoginPage = ({
                     >
                       <CheckCircle2 size={18} />
                       <span>{loading ? 'Authenticating...' : 'Verify Code & Sign In →'}</span>
-                    </button>
-                  </div>
-                )}
-              </form>
-            )}
-
-            {/* OPTION B2: Mobile SMS OTP Login */}
-            {authMethod === 'mobile_otp' && (
-              <form onSubmit={handleMobileOTPLogin}>
-                <div className="form-group">
-                  <label className="form-label">Registered Mobile Number *</label>
-                  <div style={{ display: 'flex', gap: '6px' }}>
-                    <select
-                      className="form-input"
-                      value={loginCountryCode}
-                      onChange={(e) => setLoginCountryCode(e.target.value)}
-                      style={{ width: '110px', padding: '0 8px', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
-                    >
-                      {COUNTRY_CODES.map(c => (
-                        <option key={c.code} value={c.code}>{c.label}</option>
-                      ))}
-                    </select>
-                    <div style={{ position: 'relative', flex: 1 }}>
-                      <input
-                        type="tel"
-                        className="form-input"
-                        placeholder="e.g. 9876543210"
-                        value={loginPhone}
-                        onChange={(e) => { setMobileLoginOtpSent(false); setLoginPhone(e.target.value); }}
-                        style={{ paddingLeft: '38px' }}
-                        required
-                      />
-                      <Smartphone size={15} color="var(--text-muted)" style={{ position: 'absolute', left: '12px', top: '14px' }} />
-                    </div>
-                  </div>
-                </div>
-
-                {!mobileLoginOtpSent ? (
-                  <button
-                    type="button"
-                    onClick={handleSendMobileLoginOTP}
-                    className="btn btn-primary btn-full"
-                    style={{
-                      height: '46px', fontSize: '14px', marginTop: '8px',
-                      background: role === 'admin' ? 'linear-gradient(135deg, var(--amber), #d97706)' : undefined
-                    }}
-                    disabled={sendingMobileLoginOtp}
-                  >
-                    <span>{sendingMobileLoginOtp ? 'Dispatching SMS Code...' : 'Send 6-Digit SMS Code'}</span>
-                    <ArrowRight size={16} />
-                  </button>
-                ) : (
-                  <div>
-                    <div className="form-group" style={{ marginBottom: '16px' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                        <label className="form-label" style={{ margin: 0, fontWeight: 800, color: role === 'admin' ? 'var(--amber)' : 'var(--primary)' }}>
-                          Enter 6-Digit SMS Code *
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => setMobileLoginOtpSent(false)}
-                          style={{ background: 'none', border: 'none', color: 'var(--text-muted)', fontSize: '11px', cursor: 'pointer' }}
-                        >
-                          Change Number
-                        </button>
-                      </div>
-
-                      {mobileLoginCodeHint && (
-                        <div
-                          onClick={() => setMobileLoginOtpCode(mobileLoginCodeHint)}
-                          style={{
-                            padding: '8px 12px',
-                            borderRadius: '8px',
-                            background: role === 'admin' ? 'rgba(245, 158, 11, 0.15)' : 'rgba(16, 185, 129, 0.15)',
-                            border: role === 'admin' ? '1px dashed var(--amber)' : '1px dashed var(--primary)',
-                            color: role === 'admin' ? 'var(--amber)' : 'var(--primary)',
-                            fontSize: '12px',
-                            fontWeight: 700,
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            marginBottom: '10px'
-                          }}
-                        >
-                          <span>💡 Code sent: <strong>{mobileLoginCodeHint}</strong></span>
-                          <span style={{ fontSize: '10px', textDecoration: 'underline' }}>Tap to Autofill</span>
-                        </div>
-                      )}
-
-                      <OtpPinInput
-                        value={mobileLoginOtpCode}
-                        onChange={setMobileLoginOtpCode}
-                        role={role}
-                        error={Boolean(error)}
-                        autoFocus={true}
-                      />
-                    </div>
-
-                    <button
-                      type="submit"
-                      className="btn btn-primary btn-full"
-                      style={{
-                        height: '48px', fontSize: '15px', marginTop: '16px',
-                        background: role === 'admin' ? 'linear-gradient(135deg, var(--amber), #d97706)' : undefined
-                      }}
-                      disabled={loading || mobileLoginOtpCode.length !== 6}
-                    >
-                      <CheckCircle2 size={18} />
-                      <span>{loading ? 'Authenticating...' : 'Verify SMS Code & Sign In →'}</span>
                     </button>
                   </div>
                 )}

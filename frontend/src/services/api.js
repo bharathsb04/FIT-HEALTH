@@ -30,11 +30,28 @@ const getBaseUrl = () => {
 
 const BASE_URL = getBaseUrl();
 
+// Production-grade secure fetch interceptor:
+// Automatically includes HttpOnly credentials (cookies) and anti-CSRF headers for all requests
+const nativeFetch = (typeof window !== 'undefined' && window.fetch) ? window.fetch.bind(window) : globalThis.fetch;
+
+const secureFetch = (url, options = {}) => {
+  const mergedHeaders = {
+    'X-Requested-With': 'XMLHttpRequest',
+    ...(options.headers || {})
+  };
+  return nativeFetch(url, {
+    credentials: 'include',
+    ...options,
+    headers: mergedHeaders
+  });
+};
+
+const fetch = secureFetch;
+
 const getAuthHeaders = () => {
-  const token = localStorage.getItem('fit_health_token');
   return {
     'Content-Type': 'application/json',
-    ...(token && { 'Authorization': `Bearer ${token}` })
+    'X-Requested-With': 'XMLHttpRequest'
   };
 };
 
@@ -52,7 +69,22 @@ async function handleResponse(res) {
 }
 
 export const api = {
-  // Authentication & Session
+  // Authentication & Session Verification
+  verifySession: async () => {
+    const res = await secureFetch(`${BASE_URL}/auth/verify`, {
+      method: 'GET',
+      headers: getAuthHeaders()
+    });
+    return handleResponse(res);
+  },
+
+  getProfile: async () => {
+    const res = await secureFetch(`${BASE_URL}/auth/verify`, {
+      method: 'GET',
+      headers: getAuthHeaders()
+    });
+    return handleResponse(res);
+  },
   register: async (payload) => {
     const res = await fetch(`${BASE_URL}/auth/register`, {
       method: 'POST',

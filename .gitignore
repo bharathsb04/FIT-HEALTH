@@ -41,6 +41,8 @@ Thumbs.db
 # Archives & Temporary files
 *.tmp
 *.zip
-
+*.store.json
+backend/data/fit_health_store.json
+backend/data/sentinel_mongodb_store.json
 
 _backup_pre_migration/

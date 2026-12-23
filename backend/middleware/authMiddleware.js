@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
 const db = require('../data/dbStorage');
 const { findUserById } = require('../services/userService');
+const { getSentinelCollection } = require('../services/sentinel/sentinelDb');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'fit_health_secret_jwt_bca_2026_key';
 
@@ -28,17 +29,24 @@ const isTokenRevoked = (token) => {
 const authMiddleware = async (req, res, next) => {
   try {
     let token = null;
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      token = authHeader.split(' ')[1];
-    } else if (req.query && req.query.token) {
+
+    // 1. Secure HTTP-Only Cookie (Sentrix Production Standard)
+    if (req.cookies && (req.cookies.sentrix_auth_token || req.cookies.auth_token)) {
+      token = req.cookies.sentrix_auth_token || req.cookies.auth_token;
+    }
+    // 2. Authorization Header Fallback for API clients / CLI / cURL
+    else if (req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {
+      token = req.headers.authorization.split(' ')[1];
+    }
+    // 3. Query string token for authorized preview / media embeds
+    else if (req.query && req.query.token) {
       token = req.query.token;
     }
 
     if (!token) {
       return res.status(401).json({
         success: false,
-        message: 'Authentication required. No Bearer token provided in header.'
+        message: 'Authentication required. Please sign in to access this resource.'
       });
     }
 
@@ -59,6 +67,47 @@ const authMiddleware = async (req, res, next) => {
       });
     }
 
+    // Verify server-managed session record if session ID (sid) is embedded
+    if (decoded.sid) {
+      try {
+        const sessionsCol = getSentinelCollection('sentinel_sessions');
+        let sessionRecord = await sessionsCol.findOne({ sessionId: decoded.sid });
+
+        // On Vercel serverless ephemeral containers, also check Cloud Firestore if not in local /tmp
+        if (!sessionRecord && (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME)) {
+          try {
+            const { getFirestore } = require('../config/firebase');
+            const fsDb = getFirestore();
+            if (fsDb) {
+              const doc = await fsDb.collection('sentinel_sessions').doc(decoded.sid).get();
+              if (doc.exists) sessionRecord = doc.data();
+            }
+          } catch (_) { }
+        }
+
+        const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+        if (sessionRecord) {
+          if (sessionRecord.revoked === true) {
+            return res.status(401).json({
+              success: false,
+              message: 'Session has been terminated or invalidated. Please sign in again.'
+            });
+          }
+          if (sessionRecord.expiresAt && new Date(sessionRecord.expiresAt).getTime() < Date.now()) {
+            return res.status(401).json({
+              success: false,
+              message: 'Session expired. Please sign in again.'
+            });
+          }
+        } else if (!isServerless) {
+          return res.status(401).json({
+            success: false,
+            message: 'Session has been terminated or invalidated. Please sign in again.'
+          });
+        }
+      } catch (_) { }
+    }
+
     let user = null;
     const targetUserId = decoded.id || decoded.userId || decoded.sub;
     let stored = targetUserId ? await findUserById(targetUserId) : null;
@@ -69,7 +118,7 @@ const authMiddleware = async (req, res, next) => {
     }
 
     if (stored) {
-      const { password, ...safeUser } = stored;
+      const { password, passwordHash, ...safeUser } = stored;
       user = safeUser;
     }
 

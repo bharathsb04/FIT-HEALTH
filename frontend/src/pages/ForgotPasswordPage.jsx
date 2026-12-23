@@ -12,7 +12,7 @@ export const ForgotPasswordPage = ({
   const { showToast } = useFitness();
   const [step, setStep] = useState(1); // 1 = Request code, 2 = Enter new password
   const [role, setRole] = useState(initialRole || 'member');
-  const [email, setEmail] = useState(initialEmail || '');
+  const [email, setEmail] = useState(initialEmail && initialEmail.includes('@') ? initialEmail : '');
   const [resetCode, setResetCode] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -23,7 +23,7 @@ export const ForgotPasswordPage = ({
   const [countdown, setCountdown] = useState(0);
 
   useEffect(() => {
-    if (initialEmail) setEmail(initialEmail);
+    if (initialEmail && initialEmail.includes('@')) setEmail(initialEmail);
     if (initialRole) setRole(initialRole);
   }, [initialEmail, initialRole]);
 
@@ -53,7 +53,7 @@ export const ForgotPasswordPage = ({
       setMsg(res.message || `A 6-digit password recovery code has been dispatched to ${cleanEmail}.`);
       setResetCode('');
       setStep(2);
-      setCountdown(45);
+      setCountdown(60);
       showToast(`Verification code sent to ${cleanEmail}`, 'info');
     } catch (err) {
       setError(err.message || 'Failed to dispatch password recovery OTP.');
@@ -237,7 +237,7 @@ export const ForgotPasswordPage = ({
               <label className="form-label" style={{ margin: 0 }}>6-Digit Verification Code</label>
               <button
                 type="button"
-                onClick={() => setStep(1)}
+                onClick={() => { setStep(1); setError(''); setMsg(''); }}
                 style={{ background: 'none', border: 'none', color: accentColor, fontSize: '12px', fontWeight: 600, cursor: 'pointer', padding: 0 }}
               >
                 Change Email

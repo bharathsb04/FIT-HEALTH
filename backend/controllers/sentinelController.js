@@ -10,14 +10,48 @@ const { getSentinelCollection, sentinelDb } = require('../services/sentinel/sent
 const { LocalCollectorEngine } = require('../services/sentinel/collectorEngine');
 const { saasIngestionService } = require('../services/sentinel/saasIngestionService');
 
-// Shared local collector engine instance for simulations
-let localCollectorInstance = new LocalCollectorEngine({
-  collectorId: 'col_sentinel_edge_01',
-  tenantId: 'tenant_enterprise_sentinel',
-  collectorApiKey: 'sentinel_col_sec_89f3a1290e44b8214c718aef',
-  sharedSecret: 'sentinel_hmac_secret_4892bc93740281ef',
-  environment: 'production-dmz'
-});
+// Per-tenant local collector engine cache (strict tenant isolation)
+const tenantCollectorInstances = new Map();
+
+const getCollectorEngineForTenant = async (tenantId) => {
+  if (tenantCollectorInstances.has(tenantId)) {
+    return tenantCollectorInstances.get(tenantId);
+  }
+  await sentinelDb.ensureTenantProvisioned(tenantId);
+  const collectorsCol = getSentinelCollection('sentinel_collectors');
+  const collectorDoc = await collectorsCol.findOne({ tenantId });
+  const engine = new LocalCollectorEngine({
+    collectorId: collectorDoc?.collectorId || `col_${tenantId.slice(-10)}`,
+    tenantId,
+    collectorApiKey: collectorDoc?.collectorApiKey || `sentinel_col_sec_${crypto.randomBytes(12).toString('hex')}`,
+    sharedSecret: collectorDoc?.sharedSecret || `sentinel_hmac_secret_${crypto.randomBytes(12).toString('hex')}`,
+    environment: collectorDoc?.environment || 'production-dmz'
+  });
+  tenantCollectorInstances.set(tenantId, engine);
+  return engine;
+};
+
+/**
+ * Resolves and authorizes the tenantId for the authenticated user.
+ * Prevents one user from accessing another user's protected Sentinel telemetry/policies.
+ */
+const resolveAuthorizedTenant = async (req, requestedTenant = null) => {
+  const userId = req.userId || req.user?.id || req.user?.userId;
+  if (!userId) {
+    const err = new Error('Authentication required.');
+    err.statusCode = 401;
+    throw err;
+  }
+  const authorizedTenant = req.user?.tenantId || (req.user?.role === 'admin' ? 'tenant_enterprise_sentinel' : `tenant_${userId}`);
+  if (requestedTenant && typeof requestedTenant === 'string' && requestedTenant.trim() !== '' && requestedTenant.trim() !== authorizedTenant) {
+    const err = new Error(`Access denied: Tenant '${requestedTenant}' does not belong to your authenticated account.`);
+    err.statusCode = 403;
+    err.code = 'CROSS_TENANT_ACCESS_DENIED';
+    throw err;
+  }
+  await sentinelDb.ensureTenantProvisioned(authorizedTenant);
+  return authorizedTenant;
+};
 
 /**
  * 1. Telemetry Ingestion Endpoint
@@ -48,7 +82,8 @@ const ingestTelemetry = async (req, res) => {
  */
 const getPipelineStatus = async (req, res) => {
   try {
-    const tenantId = req.query.tenantId || 'tenant_enterprise_sentinel';
+    const tenantId = await resolveAuthorizedTenant(req, req.query.tenantId);
+    const localCollectorInstance = await getCollectorEngineForTenant(tenantId);
     const auditCol = getSentinelCollection('sentinel_audit_events');
     const proofsCol = getSentinelCollection('sentinel_egress_proofs');
     const policiesCol = getSentinelCollection('sentinel_policies');
@@ -124,9 +159,9 @@ const getPipelineStatus = async (req, res) => {
       recentAudits: recentAudits.slice(0, 15)
     });
   } catch (err) {
-    return res.status(500).json({
+    return res.status(err.statusCode || 500).json({
       success: false,
-      error: 'PIPELINE_STATUS_ERROR',
+      error: err.code || 'PIPELINE_STATUS_ERROR',
       message: err.message
     });
   }
@@ -138,7 +173,7 @@ const getPipelineStatus = async (req, res) => {
  */
 const getEgressProofs = async (req, res) => {
   try {
-    const tenantId = req.query.tenantId || 'tenant_enterprise_sentinel';
+    const tenantId = await resolveAuthorizedTenant(req, req.query.tenantId);
     const proofsCol = getSentinelCollection('sentinel_egress_proofs');
     const proofs = await proofsCol.find({ tenantId }, { limit: 25, sort: { createdAt: -1 } });
 
@@ -148,9 +183,9 @@ const getEgressProofs = async (req, res) => {
       proofs
     });
   } catch (err) {
-    return res.status(500).json({
+    return res.status(err.statusCode || 500).json({
       success: false,
-      error: 'EGRESS_PROOFS_ERROR',
+      error: err.code || 'EGRESS_PROOFS_ERROR',
       message: err.message
     });
   }
@@ -162,7 +197,7 @@ const getEgressProofs = async (req, res) => {
  */
 const getAuditEvents = async (req, res) => {
   try {
-    const tenantId = req.query.tenantId || 'tenant_enterprise_sentinel';
+    const tenantId = await resolveAuthorizedTenant(req, req.query.tenantId);
     const stage = req.query.stage;
     const auditCol = getSentinelCollection('sentinel_audit_events');
 
@@ -177,9 +212,9 @@ const getAuditEvents = async (req, res) => {
       auditEvents: events
     });
   } catch (err) {
-    return res.status(500).json({
+    return res.status(err.statusCode || 500).json({
       success: false,
-      error: 'AUDIT_EVENTS_ERROR',
+      error: err.code || 'AUDIT_EVENTS_ERROR',
       message: err.message
     });
   }
@@ -191,12 +226,22 @@ const getAuditEvents = async (req, res) => {
  */
 const getCollectorConnection = async (req, res) => {
   try {
-    const collectorId = req.query.collectorId || 'col_sentinel_edge_01';
+    const tenantId = await resolveAuthorizedTenant(req, req.query.tenantId);
+    const requestedCollectorId = req.query.collectorId;
     const collectorsCol = getSentinelCollection('sentinel_collectors');
-    const collector = await collectorsCol.findOne({ collectorId });
+    const collector = requestedCollectorId
+      ? await collectorsCol.findOne({ collectorId: requestedCollectorId })
+      : await collectorsCol.findOne({ tenantId });
 
     if (!collector) {
       return res.status(404).json({ success: false, error: 'COLLECTOR_NOT_FOUND' });
+    }
+    if (collector.tenantId !== tenantId) {
+      return res.status(403).json({
+        success: false,
+        error: 'CROSS_TENANT_ACCESS_DENIED',
+        message: 'Access denied: Collector belongs to a different tenant.'
+      });
     }
 
     const now = Date.now();
@@ -217,9 +262,9 @@ const getCollectorConnection = async (req, res) => {
       }
     });
   } catch (err) {
-    return res.status(500).json({
+    return res.status(err.statusCode || 500).json({
       success: false,
-      error: 'COLLECTOR_CONNECTION_ERROR',
+      error: err.code || 'COLLECTOR_CONNECTION_ERROR',
       message: err.message
     });
   }
@@ -231,21 +276,28 @@ const getCollectorConnection = async (req, res) => {
  */
 const sendHeartbeat = async (req, res) => {
   try {
-    const collectorId = req.body.collectorId || 'col_sentinel_edge_01';
+    const tenantId = await resolveAuthorizedTenant(req, req.body?.tenantId);
     const collectorsCol = getSentinelCollection('sentinel_collectors');
+    const ownCollector = await collectorsCol.findOne({ tenantId });
+    const collectorId = req.body.collectorId || ownCollector?.collectorId;
+    const target = collectorId ? await collectorsCol.findOne({ collectorId }) : ownCollector;
 
-    const updated = await collectorsCol.updateOne(
-      { collectorId },
+    if (!target || target.tenantId !== tenantId) {
+      return res.status(403).json({ success: false, error: 'CROSS_TENANT_ACCESS_DENIED', message: 'Access denied to collector.' });
+    }
+
+    await collectorsCol.updateOne(
+      { collectorId: target.collectorId },
       { $set: { lastHeartbeat: new Date().toISOString() } }
     );
 
     return res.status(200).json({
       success: true,
-      message: `Heartbeat acknowledged for collector '${collectorId}'. Status: ACTIVE.`,
+      message: `Heartbeat acknowledged for collector '${target.collectorId}'. Status: ACTIVE.`,
       timestamp: new Date().toISOString()
     });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(err.statusCode || 500).json({ success: false, error: err.message });
   }
 };
 
@@ -255,14 +307,21 @@ const sendHeartbeat = async (req, res) => {
  */
 const rotateCollectorCredentials = async (req, res) => {
   try {
-    const collectorId = req.body.collectorId || 'col_sentinel_edge_01';
+    const tenantId = await resolveAuthorizedTenant(req, req.body?.tenantId);
     const collectorsCol = getSentinelCollection('sentinel_collectors');
+    const ownCollector = await collectorsCol.findOne({ tenantId });
+    const collectorId = req.body.collectorId || ownCollector?.collectorId;
+    const target = collectorId ? await collectorsCol.findOne({ collectorId }) : ownCollector;
+
+    if (!target || target.tenantId !== tenantId) {
+      return res.status(403).json({ success: false, error: 'CROSS_TENANT_ACCESS_DENIED', message: 'Access denied to collector.' });
+    }
 
     const newApiKey = `sentinel_col_sec_${crypto.randomBytes(12).toString('hex')}`;
     const newSharedSecret = `sentinel_hmac_secret_${crypto.randomBytes(12).toString('hex')}`;
 
     await collectorsCol.updateOne(
-      { collectorId },
+      { collectorId: target.collectorId },
       {
         $set: {
           collectorApiKey: newApiKey,
@@ -274,18 +333,19 @@ const rotateCollectorCredentials = async (req, res) => {
     );
 
     // Update local collector engine credentials as well
+    const localCollectorInstance = await getCollectorEngineForTenant(tenantId);
     localCollectorInstance.collectorApiKey = newApiKey;
     localCollectorInstance.sharedSecret = newSharedSecret;
 
     return res.status(200).json({
       success: true,
-      message: `Credentials successfully rotated for collector '${collectorId}'.`,
+      message: `Credentials successfully rotated for collector '${target.collectorId}'.`,
       newApiKey,
       newSharedSecret,
       rotatedAt: new Date().toISOString()
     });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(err.statusCode || 500).json({ success: false, error: err.message });
   }
 };
 
@@ -295,11 +355,18 @@ const rotateCollectorCredentials = async (req, res) => {
  */
 const revokeCollector = async (req, res) => {
   try {
-    const collectorId = req.body.collectorId || 'col_sentinel_edge_01';
+    const tenantId = await resolveAuthorizedTenant(req, req.body?.tenantId);
     const collectorsCol = getSentinelCollection('sentinel_collectors');
+    const ownCollector = await collectorsCol.findOne({ tenantId });
+    const collectorId = req.body.collectorId || ownCollector?.collectorId;
+    const target = collectorId ? await collectorsCol.findOne({ collectorId }) : ownCollector;
+
+    if (!target || target.tenantId !== tenantId) {
+      return res.status(403).json({ success: false, error: 'CROSS_TENANT_ACCESS_DENIED', message: 'Access denied to collector.' });
+    }
 
     await collectorsCol.updateOne(
-      { collectorId },
+      { collectorId: target.collectorId },
       {
         $set: {
           status: 'revoked',
@@ -310,12 +377,12 @@ const revokeCollector = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message: `Collector '${collectorId}' has been revoked. All subsequent ingestion transmissions will be rejected with HTTP 403.`,
+      message: `Collector '${target.collectorId}' has been revoked. All subsequent ingestion transmissions will be rejected with HTTP 403.`,
       status: 'revoked',
       revokedAt: new Date().toISOString()
     });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(err.statusCode || 500).json({ success: false, error: err.message });
   }
 };
 
@@ -325,11 +392,18 @@ const revokeCollector = async (req, res) => {
  */
 const reactivateCollector = async (req, res) => {
   try {
-    const collectorId = req.body.collectorId || 'col_sentinel_edge_01';
+    const tenantId = await resolveAuthorizedTenant(req, req.body?.tenantId);
     const collectorsCol = getSentinelCollection('sentinel_collectors');
+    const ownCollector = await collectorsCol.findOne({ tenantId });
+    const collectorId = req.body.collectorId || ownCollector?.collectorId;
+    const target = collectorId ? await collectorsCol.findOne({ collectorId }) : ownCollector;
+
+    if (!target || target.tenantId !== tenantId) {
+      return res.status(403).json({ success: false, error: 'CROSS_TENANT_ACCESS_DENIED', message: 'Access denied to collector.' });
+    }
 
     await collectorsCol.updateOne(
-      { collectorId },
+      { collectorId: target.collectorId },
       {
         $set: {
           status: 'active',
@@ -340,11 +414,11 @@ const reactivateCollector = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message: `Collector '${collectorId}' has been reactivated.`,
+      message: `Collector '${target.collectorId}' has been reactivated.`,
       status: 'active'
     });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(err.statusCode || 500).json({ success: false, error: err.message });
   }
 };
 
@@ -354,7 +428,7 @@ const reactivateCollector = async (req, res) => {
  */
 const getPolicies = async (req, res) => {
   try {
-    const tenantId = req.query.tenantId || 'tenant_enterprise_sentinel';
+    const tenantId = await resolveAuthorizedTenant(req, req.query.tenantId);
     const policiesCol = getSentinelCollection('sentinel_policies');
     const policies = await policiesCol.find({ tenantId });
 
@@ -363,7 +437,7 @@ const getPolicies = async (req, res) => {
       policies
     });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(err.statusCode || 500).json({ success: false, error: err.message });
   }
 };
 
@@ -373,9 +447,17 @@ const getPolicies = async (req, res) => {
  */
 const updatePolicy = async (req, res) => {
   try {
-    const policyId = req.params.policyId || 'policy_sentinel_global_v2';
-    const { allowedFields, blockedFieldsAction, maxPayloadKb, requireTls } = req.body;
+    const tenantId = await resolveAuthorizedTenant(req, req.body?.tenantId);
     const policiesCol = getSentinelCollection('sentinel_policies');
+    const ownPolicy = await policiesCol.findOne({ tenantId });
+    const requestedPolicyId = req.params.policyId;
+    const targetPolicy = requestedPolicyId ? await policiesCol.findOne({ policyId: requestedPolicyId }) : ownPolicy;
+
+    if (!targetPolicy || targetPolicy.tenantId !== tenantId) {
+      return res.status(403).json({ success: false, error: 'CROSS_TENANT_ACCESS_DENIED', message: 'Access denied to policy.' });
+    }
+
+    const { allowedFields, blockedFieldsAction, maxPayloadKb, requireTls } = req.body;
 
     const updateDoc = {};
     if (Array.isArray(allowedFields)) updateDoc.allowedFields = allowedFields;
@@ -384,15 +466,15 @@ const updatePolicy = async (req, res) => {
     if (requireTls !== undefined) updateDoc.requireTls = Boolean(requireTls);
     updateDoc.version = `2.${Date.now().toString().slice(-3)}.0`;
 
-    await policiesCol.updateOne({ policyId }, { $set: updateDoc });
+    await policiesCol.updateOne({ policyId: targetPolicy.policyId }, { $set: updateDoc });
 
     return res.status(200).json({
       success: true,
-      message: `Privacy policy '${policyId}' updated to version ${updateDoc.version}`,
-      policy: await policiesCol.findOne({ policyId })
+      message: `Privacy policy '${targetPolicy.policyId}' updated to version ${updateDoc.version}`,
+      policy: await policiesCol.findOne({ policyId: targetPolicy.policyId })
     });
   } catch (err) {
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(err.statusCode || 500).json({ success: false, error: err.message });
   }
 };
 
@@ -410,7 +492,8 @@ const updatePolicy = async (req, res) => {
 const runSimulation = async (req, res) => {
   try {
     const scenario = req.body.scenario || 'standard'; // 'standard' | 'prohibited' | 'replay'
-    const tenantId = req.body.tenantId || 'tenant_enterprise_sentinel';
+    const tenantId = await resolveAuthorizedTenant(req, req.body?.tenantId);
+    const localCollectorInstance = await getCollectorEngineForTenant(tenantId);
 
     const policiesCol = getSentinelCollection('sentinel_policies');
     const policy = await policiesCol.findOne({ tenantId }) || await policiesCol.findOne({ policyId: 'policy_sentinel_global_v2' });
@@ -462,9 +545,9 @@ const runSimulation = async (req, res) => {
 
     if (scenario === 'replay') {
       // REPLAY ATTACK SIMULATION
-      // Fetch latest proof to replay its idempotency key
+      // Fetch latest proof to replay its idempotency key (scoped strictly to authorized tenant)
       const proofsCol = getSentinelCollection('sentinel_egress_proofs');
-      const latestProof = await proofsCol.findOne({}, { sort: { createdAt: -1 } });
+      const latestProof = await proofsCol.findOne({ tenantId }, { sort: { createdAt: -1 } });
       const replayKey = latestProof?.idempotencyKey || 'idem_sample_replay_key';
 
       const replayEnvelope = {

@@ -34,7 +34,8 @@ export const LandingPage = ({
   onGetStarted,
   onLogin,
   onQuickLogin,
-  onAdminLogin
+  onAdminLogin,
+  onForgotPassword
 }) => {
   const { theme, toggleTheme } = useTheme();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -1352,6 +1353,14 @@ export const LandingPage = ({
               onSwitchToRegister={() => {
                 setLoginModalOpen(false);
                 onGetStarted();
+              }}
+              onSwitchToForgot={(email, role) => {
+                setLoginModalOpen(false);
+                if (onForgotPassword) {
+                  onForgotPassword(email, role);
+                } else {
+                  onLogin(role);
+                }
               }}
               onSwitchToSplash={() => {
                 setLoginModalOpen(false);

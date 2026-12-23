@@ -202,7 +202,9 @@ class SentinelDatabase {
       sentinel_telemetry: [],
       sentinel_anomalies: [],
       sentinel_egress_proofs: [],
-      sentinel_audit_events: []
+      sentinel_audit_events: [],
+      sentinel_sessions: [],
+      users: []
     };
     this.init();
   }
@@ -329,7 +331,70 @@ class SentinelDatabase {
     if (name === 'sentinel_collectors') {
       col.createIndex({ collectorId: 1 }, { unique: true });
     }
+    if (name === 'users') {
+      col.createIndex({ normalizedEmail: 1 }, { unique: true });
+    }
+    if (name === 'sentinel_sessions') {
+      col.createIndex({ sessionId: 1 }, { unique: true });
+    }
     return col;
+  }
+
+  /**
+   * Provisions isolated tenant policy & collector defaults on first access for a user's tenant
+   */
+  async ensureTenantProvisioned(tenantId) {
+    if (!tenantId) return;
+    const policiesCol = this.collection('sentinel_policies');
+    const collectorsCol = this.collection('sentinel_collectors');
+
+    const existingPolicy = await policiesCol.findOne({ tenantId });
+    if (!existingPolicy) {
+      const globalTemplate = await policiesCol.findOne({ policyId: 'policy_sentinel_global_v2' });
+      const allowedFields = globalTemplate?.allowedFields || [
+        'timestamp', 'tenant_id', 'collector_id', 'host_id', 'environment',
+        'cpu_utilization_pct', 'memory_used_mb', 'memory_total_mb', 'memory_utilization_pct',
+        'disk_io_iops', 'disk_used_pct', 'network_rx_kbps', 'network_tx_kbps',
+        'active_threads', 'process_count', 'load_average_1m', 'load_average_5m',
+        'load_average_15m', 'status', 'aggregation_window_sec', 'sample_count',
+        'anomaly_detected', 'anomaly_severity', 'metrics_p95'
+      ];
+      await policiesCol.insertOne({
+        _id: `policy_${tenantId}`,
+        policyId: `policy_${tenantId}`,
+        tenantId,
+        version: '2.4.0',
+        description: `Tenant-Scoped Strict Allow-List Privacy Policy (${tenantId})`,
+        allowedFields,
+        blockedFieldsAction: 'REJECT',
+        requireTls: true,
+        maxPayloadKb: 128,
+        scrubSecretsLocally: true,
+        enforcePseudonymization: true,
+        replayWindowSeconds: 300,
+        createdAt: new Date().toISOString()
+      });
+    }
+
+    const existingCollector = await collectorsCol.findOne({ tenantId });
+    if (!existingCollector) {
+      const suffix = tenantId.replace(/[^a-zA-Z0-9_-]/g, '').slice(-12) || 'default';
+      await collectorsCol.insertOne({
+        _id: `col_${suffix}`,
+        collectorId: `col_${suffix}`,
+        name: `Local Edge Collector (${suffix})`,
+        tenantId,
+        environment: 'production-dmz',
+        status: 'active',
+        collectorApiKey: `sentinel_col_sec_${crypto.randomBytes(12).toString('hex')}`,
+        sharedSecret: `sentinel_hmac_secret_${crypto.randomBytes(12).toString('hex')}`,
+        version: '2.1.0',
+        lastHeartbeat: new Date().toISOString(),
+        lastIngestAt: new Date().toISOString(),
+        tlsVersion: 'TLSv1.3',
+        registeredAt: new Date().toISOString()
+      });
+    }
   }
 }
 

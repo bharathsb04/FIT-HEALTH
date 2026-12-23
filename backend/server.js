@@ -12,6 +12,7 @@ const { notFoundHandler, errorHandler } = require('./middleware/errorMiddleware'
 
 // Route imports
 const authRoutes = require('./routes/authRoutes');
+const { cookieParserMiddleware, csrfProtectionMiddleware } = require('./middleware/authSecurity');
 const userRoutes = require('./routes/userRoutes');
 const gymRoutes = require('./routes/gymRoutes');
 const workoutRoutes = require('./routes/workoutRoutes');
@@ -28,6 +29,7 @@ const healthRoutes = require('./routes/healthRoutes');
 const sentinelRoutes = require('./routes/sentinelRoutes');
 
 const app = express();
+app.set('trust proxy', 1); // Required on Vercel / reverse proxies for secure cookies & rate-limit IP
 const PORT = process.env.PORT || 5000;
 
 // Permissive yet secure CORS for production Vercel apps, previews, and local development
@@ -65,9 +67,11 @@ app.use(cors({
   maxAge: 86400 // Cache preflight for 24 hours
 }));
 
-// Body parsing
+// Body parsing & Cookie security
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(cookieParserMiddleware);
+app.use(csrfProtectionMiddleware);
 
 // Health check endpoint
 const handleHealthCheck = (req, res) => {

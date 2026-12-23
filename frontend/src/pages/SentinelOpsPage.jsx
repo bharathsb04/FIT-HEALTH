@@ -28,8 +28,11 @@ import {
   BarChart3,
   Clock,
   ExternalLink,
-  Power
+  Power,
+  LogOut,
+  User
 } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
 import { sentinelApi } from '../services/sentinelApi';
 import { PrivacyPipelineVisualizer } from '../components/sentinel/PrivacyPipelineVisualizer';
 import { CollectorConnectionPanel } from '../components/sentinel/CollectorConnectionPanel';
@@ -37,7 +40,8 @@ import { EgressProofPanel } from '../components/sentinel/EgressProofPanel';
 import { SimulationController } from '../components/sentinel/SimulationController';
 import '../sentinel.css';
 
-export const SentinelOpsPage = ({ onBack }) => {
+export const SentinelOpsPage = ({ onBack, onLoggedOut }) => {
+  const { user, logout } = useAuth();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [activeNav, setActiveNav] = useState('overview'); // 'overview' | 'pipeline' | 'connection' | 'proof' | 'incidents' | 'audit' | 'policy'
   const [searchQuery, setSearchQuery] = useState('');
@@ -74,6 +78,11 @@ export const SentinelOpsPage = ({ onBack }) => {
     const interval = setInterval(loadData, 8000); // 8s live refresh
     return () => clearInterval(interval);
   }, []);
+
+  const handleSignOut = async () => {
+    await logout();
+    if (onLoggedOut) onLoggedOut();
+  };
 
   const latestProof = proofsList[0] || pipelineData?.recentProofs?.[0];
 
@@ -165,24 +174,31 @@ export const SentinelOpsPage = ({ onBack }) => {
               fontSize: '11px',
               color: 'var(--sentinel-text-secondary)'
             }}>
-              <div style={{ fontWeight: 700, color: '#ffffff', marginBottom: '2px' }}>
-                Enterprise Tenant A
+              <div style={{ fontWeight: 700, color: '#ffffff', marginBottom: '2px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <User size={12} color="var(--sentinel-cyan)" />
+                <span>{user?.fullName || user?.name || 'Sentrix Operator'}</span>
+              </div>
+              <div style={{ fontSize: '10px', color: 'var(--sentinel-text-muted)', marginBottom: '4px', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {user?.email || 'Authenticated Session'}
               </div>
               <div style={{ fontSize: '10px', color: 'var(--sentinel-cyan)' }}>
-                Tier 1 Local Collector Active
+                Tenant: {pipelineData?.tenantId || user?.tenantId || 'Isolated Workspace'}
               </div>
             </div>
           )}
 
-          <div style={{ display: 'flex', justifyContent: sidebarCollapsed ? 'center' : 'space-between', alignItems: 'center' }}>
-            {onBack && !sidebarCollapsed && (
+          <div style={{ display: 'flex', justifyContent: sidebarCollapsed ? 'center' : 'space-between', alignItems: 'center', gap: '6px' }}>
+            {!sidebarCollapsed && (
               <button
+                id="btn-sentinel-signout"
                 type="button"
-                onClick={onBack}
-                className="sentinel-btn sentinel-btn-secondary"
-                style={{ fontSize: '11px', padding: '6px 10px' }}
+                onClick={handleSignOut}
+                className="sentinel-btn sentinel-btn-danger"
+                style={{ fontSize: '11px', padding: '6px 10px', gap: '5px', flex: 1, justifyContent: 'center' }}
+                title="Sign Out & Clear Session"
               >
-                &larr; Switch Portal
+                <LogOut size={13} />
+                <span>Sign Out</span>
               </button>
             )}
             <button
@@ -195,6 +211,16 @@ export const SentinelOpsPage = ({ onBack }) => {
               {sidebarCollapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
             </button>
           </div>
+          {onBack && !sidebarCollapsed && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="sentinel-btn sentinel-btn-secondary"
+              style={{ fontSize: '11px', padding: '6px 10px', justifyContent: 'center' }}
+            >
+              &larr; Switch Portal
+            </button>
+          )}
         </div>
       </aside>
 
@@ -249,6 +275,18 @@ export const SentinelOpsPage = ({ onBack }) => {
             >
               <RefreshCw size={13} />
               <span>Refresh</span>
+            </button>
+
+            {/* Top Sign Out Button */}
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="sentinel-btn sentinel-btn-danger"
+              style={{ padding: '6px 12px', fontSize: '11px', gap: '5px' }}
+              title="Sign Out"
+            >
+              <LogOut size={13} />
+              <span>Sign Out</span>
             </button>
           </div>
         </header>
