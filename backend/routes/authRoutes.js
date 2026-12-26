@@ -2,7 +2,6 @@ const express = require('express');
 const router = express.Router();
 const authController = require('../controllers/authController');
 const { authMiddleware, adminOnly } = require('../middleware/authMiddleware');
-const { loginRateLimiter } = require('../middleware/authSecurity');
 
 // Member & Admin Registration
 router.post('/register', authController.register);
@@ -10,9 +9,9 @@ router.post('/register-admin', authController.registerAdmin);
 router.post('/admin/register', authController.registerAdmin); // Alias
 router.post('/check-availability', authController.checkAvailability);
 
-// Authentication (Password & OTP) with Login Rate Limiting
-router.post('/login', loginRateLimiter, authController.login);
-router.post('/login-otp', loginRateLimiter, authController.loginWithOTP);
+// Authentication (Password & OTP)
+router.post('/login', authController.login);
+router.post('/login-otp', authController.loginWithOTP);
 router.post('/logout', authController.logout);
 
 // Universal and Dedicated Email OTP Endpoints

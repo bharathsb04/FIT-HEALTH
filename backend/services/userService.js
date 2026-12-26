@@ -9,7 +9,6 @@ require('../config/envLoader');
 const db = require('../data/dbStorage');
 const { getFirestore } = require('../config/firebase');
 const { normalizeE164 } = require('./smsService');
-const { getSentinelCollection } = require('./sentinel/sentinelDb');
 
 /**
  * Timeout wrapper for Cloud Firestore network calls to ensure
@@ -56,15 +55,6 @@ async function findUserByEmail(email) {
   if (localUser) {
     return localUser;
   }
-
-  // 1b. Check MongoDB/Sentinel users collection
-  try {
-    const sentinelUsers = getSentinelCollection('users');
-    const mongoUser = await sentinelUsers.findOne({ normalizedEmail: cleanEmail });
-    if (mongoUser) {
-      return mongoUser;
-    }
-  } catch (_) {}
 
   // 2. Query Cloud Firestore
   try {
@@ -200,15 +190,6 @@ async function findUserById(userId) {
   if (localUser) {
     return localUser;
   }
-
-  // 1b. Check MongoDB/Sentinel users collection
-  try {
-    const sentinelUsers = getSentinelCollection('users');
-    const mongoUser = await sentinelUsers.findOne({ id: userId }) || await sentinelUsers.findOne({ _id: userId });
-    if (mongoUser) {
-      return mongoUser;
-    }
-  } catch (_) {}
 
   // 2. Query Cloud Firestore
   try {
@@ -386,12 +367,6 @@ async function updateUser(userId, updates) {
   let updatedRecord = null;
   try {
     updatedRecord = db.update('users', userId, normalizedUpdates);
-  } catch (_) {}
-
-  // 1b. MongoDB/Sentinel users collection
-  try {
-    const sentinelUsers = getSentinelCollection('users');
-    await sentinelUsers.updateOne({ id: userId }, { $set: normalizedUpdates });
   } catch (_) {}
 
   // 2. Cloud Firestore (non-blocking async sync)

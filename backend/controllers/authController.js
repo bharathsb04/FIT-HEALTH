@@ -20,52 +20,19 @@ const {
   normalizeEmail,
   normalizeMobile
 } = require('../services/userService');
-const { getAuthCookieOptions, sanitizeString, isPlainString } = require('../middleware/authSecurity');
-const { getSentinelCollection, sentinelDb } = require('../services/sentinel/sentinelDb');
 
-// Helper to generate JWT Token with optional server-managed session ID
-const generateToken = (user, sessionId = null) => jwt.sign({
+const isPlainString = (val) => typeof val === 'string';
+const sanitizeString = (val, maxLen = 500) => (typeof val === 'string' ? val.trim().slice(0, maxLen) : '');
+
+// Helper to generate JWT Token
+const generateToken = (user) => jwt.sign({
   id: user.userId || user.id || user._id,
   userId: user.userId || user.id || user._id,
   email: user.email,
   phone: user.mobileNumber || user.phone || '',
   role: user.role || 'member',
-  name: user.fullName || user.name || '',
-  tenantId: user.tenantId || (user.role === 'admin' ? 'tenant_enterprise_sentinel' : `tenant_${user.userId || user.id || user._id}`),
-  ...(sessionId ? { sid: sessionId } : {})
+  name: user.fullName || user.name || ''
 }, JWT_SECRET, { expiresIn: '7d' });
-
-// Helper to persist a server-managed session in MongoDB sentinel_sessions (+ Firestore on serverless)
-const createServerSession = async (user) => {
-  const sessionId = `sess_${crypto.randomBytes(16).toString('hex')}`;
-  const userId = user.userId || user.id || user._id;
-  const tenantId = user.tenantId || (user.role === 'admin' ? 'tenant_enterprise_sentinel' : `tenant_${userId}`);
-  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
-  const sessionDoc = {
-    _id: sessionId,
-    sessionId,
-    userId,
-    email: user.normalizedEmail || user.email || '',
-    role: user.role || 'member',
-    tenantId,
-    revoked: false,
-    expiresAt,
-    createdAt: new Date().toISOString()
-  };
-
-  try {
-    const sessionsCol = getSentinelCollection('sentinel_sessions');
-    await sessionsCol.insertOne(sessionDoc);
-    const { getFirestore } = require('../config/firebase');
-    const fsDb = getFirestore();
-    if (fsDb) {
-      fsDb.collection('sentinel_sessions').doc(sessionId).set(sessionDoc).catch(() => { });
-    }
-  } catch (_) { }
-
-  const token = generateToken(user, sessionId);
-  return { token, sessionId };
-};
 
 // Helper to calculate BMR and TDEE based on biometrics & goals
 const calculateMacroTargets = (weight = 75, height = 175, age = 25, gender = 'Male', goal = 'Bulking', activityLevel = 'Moderate') => {
@@ -273,7 +240,7 @@ exports.register = async (req, res) => {
     // Validate email format
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!emailRegex.test(effectiveEmail)) {
-      return res.status(400).json({ success: false, message: 'Please provide a valid email address (e.g. user@sentrix.io).' });
+      return res.status(400).json({ success: false, message: 'Please provide a valid email address.' });
     }
 
     const normalizedEmailStr = normalizeEmail(effectiveEmail);
@@ -400,36 +367,12 @@ exports.register = async (req, res) => {
     // Seed resources
     seedMemberResources(userId, primaryGoal);
 
-    // Persist user record to MongoDB users collection & provision isolated tenant
-    try {
-      const userCol = getSentinelCollection('users');
-      await userCol.insertOne({
-        _id: userId,
-        id: userId,
-        tenantId,
-        name: resolvedName,
-        fullName: resolvedName,
-        email: normalizedEmailStr,
-        normalizedEmail: normalizedEmailStr,
-        phone: normalizedMobileStr,
-        role: 'member',
-        password: passwordHash,
-        passwordHash,
-        createdAt: new Date().toISOString()
-      });
-      await sentinelDb.ensureTenantProvisioned(tenantId);
-    } catch (_) { }
-
-    const { token } = await createServerSession(newUser);
-
-    // Set secure HTTP-Only Authentication Cookie
-    const cookieOpts = getAuthCookieOptions(true);
-    res.cookie('sentrix_auth_token', token, cookieOpts);
-    res.cookie('auth_token', token, cookieOpts);
+    const token = generateToken(newUser);
 
     return res.status(201).json({
       success: true,
-      message: `Registration successful! Welcome to Sentrix, ${resolvedName}.`,
+      message: `Registration successful! Welcome to Fit Health, ${resolvedName}.`,
+      token,
       user: sanitizeUser(newUser)
     });
   } catch (error) {
@@ -620,16 +563,12 @@ exports.login = async (req, res) => {
       });
     }
 
-    const { token } = await createServerSession(user);
-
-    // Set secure HTTP-Only Authentication Cookie
-    const cookieOpts = getAuthCookieOptions(true);
-    res.cookie('sentrix_auth_token', token, cookieOpts);
-    res.cookie('auth_token', token, cookieOpts);
+    const token = generateToken(user);
 
     return res.status(200).json({
       success: true,
       message: 'Login successful.',
+      token,
       user: sanitizeUser(user)
     });
   } catch (error) {
@@ -682,16 +621,12 @@ exports.loginWithOTP = async (req, res) => {
       });
     }
 
-    const { token } = await createServerSession(user);
-
-    // Set secure HTTP-Only Authentication Cookie
-    const cookieOpts = getAuthCookieOptions(true);
-    res.cookie('sentrix_auth_token', token, cookieOpts);
-    res.cookie('auth_token', token, cookieOpts);
+    const token = generateToken(user);
 
     return res.status(200).json({
       success: true,
       message: 'Authentication successful!',
+      token,
       user: sanitizeUser(user)
     });
   } catch (error) {
@@ -808,40 +743,14 @@ exports.resendOTP = async (req, res) => {
  */
 exports.logout = async (req, res) => {
   try {
-    let token = req.cookies?.sentrix_auth_token || req.cookies?.auth_token;
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith('Bearer ')) {
-      token = authHeader.split(' ')[1];
+      revokeToken(authHeader.split(' ')[1]);
     }
-    if (token) {
-      revokeToken(token);
-      // Mark server-managed session as revoked in MongoDB sentinel_sessions (+ Firestore)
-      try {
-        const decoded = jwt.decode(token);
-        if (decoded && decoded.sid) {
-          const sessionsCol = getSentinelCollection('sentinel_sessions');
-          const loggedOutAt = new Date().toISOString();
-          await sessionsCol.updateOne(
-            { sessionId: decoded.sid },
-            { $set: { revoked: true, loggedOutAt } }
-          );
-          const { getFirestore } = require('../config/firebase');
-          const fsDb = getFirestore();
-          if (fsDb) {
-            fsDb.collection('sentinel_sessions').doc(decoded.sid).set({ revoked: true, loggedOutAt }, { merge: true }).catch(() => { });
-          }
-        }
-      } catch (_) { }
-    }
-
-    // Clear secure HTTP-Only Authentication Cookies
-    const clearOpts = { ...getAuthCookieOptions(false), maxAge: 0 };
-    res.clearCookie('sentrix_auth_token', clearOpts);
-    res.clearCookie('auth_token', clearOpts);
 
     return res.status(200).json({
       success: true,
-      message: 'Successfully logged out and active session terminated.'
+      message: 'Successfully logged out.'
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: 'Logout failed: ' + error.message });

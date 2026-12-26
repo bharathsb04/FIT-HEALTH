@@ -12,7 +12,6 @@ const { notFoundHandler, errorHandler } = require('./middleware/errorMiddleware'
 
 // Route imports
 const authRoutes = require('./routes/authRoutes');
-const { cookieParserMiddleware, csrfProtectionMiddleware } = require('./middleware/authSecurity');
 const userRoutes = require('./routes/userRoutes');
 const gymRoutes = require('./routes/gymRoutes');
 const workoutRoutes = require('./routes/workoutRoutes');
@@ -26,7 +25,6 @@ const aiRoutes = require('./routes/aiRoutes');
 const adminRoutes = require('./routes/adminRoutes');
 const biometricsRoutes = require('./routes/biometricsRoutes');
 const healthRoutes = require('./routes/healthRoutes');
-const sentinelRoutes = require('./routes/sentinelRoutes');
 
 const app = express();
 app.set('trust proxy', 1); // Required on Vercel / reverse proxies for secure cookies & rate-limit IP
@@ -67,11 +65,9 @@ app.use(cors({
   maxAge: 86400 // Cache preflight for 24 hours
 }));
 
-// Body parsing & Cookie security
+// Body parsing
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
-app.use(cookieParserMiddleware);
-app.use(csrfProtectionMiddleware);
 
 // Health check endpoint
 const handleHealthCheck = (req, res) => {
@@ -99,7 +95,6 @@ app.use('/api/recovery', recoveryRoutes);
 app.use('/api/ai', aiRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/biometrics', biometricsRoutes);
-app.use('/api/sentinel', sentinelRoutes);
 app.use('/api/health', healthRoutes);
 
 // Serve Frontend Static Files (Same Unified Host & Port)

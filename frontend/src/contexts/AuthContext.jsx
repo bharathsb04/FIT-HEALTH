@@ -5,60 +5,61 @@ const AuthContext = createContext(null);
 
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
+  const [token, setToken] = useState(localStorage.getItem('fit_health_token') || null);
   const [loading, setLoading] = useState(true);
 
-  // Check and restore existing session on initial load or refresh via secure HttpOnly cookie verification
+  // Check existing session on load
   useEffect(() => {
-    let isMounted = true;
-
-    const verifyActiveSession = async () => {
+    const initAuth = async () => {
       try {
-        // Clear any insecure legacy tokens from localStorage
-        try {
-          localStorage.removeItem('fit_health_token');
-          localStorage.removeItem('token');
-          localStorage.removeItem('jwt');
-        } catch (_) {}
-
-        // Call server session verification endpoint with credentials (cookie transmitted automatically)
-        const res = await api.verifySession();
-        if (isMounted) {
-          if (res?.success && res?.user) {
-            setUser(res.user);
-          } else {
+        const storedToken = localStorage.getItem('fit_health_token');
+        if (storedToken && storedToken !== 'null' && storedToken !== 'undefined' && storedToken.trim().length > 10) {
+          try {
+            const res = await api.getProfile();
+            if (res.success && res.user) {
+              setUser(res.user);
+            } else {
+              localStorage.removeItem('fit_health_token');
+              setToken(null);
+              setUser(null);
+            }
+          } catch (err) {
+            console.warn('Session expired or invalid:', err.message);
+            localStorage.removeItem('fit_health_token');
+            setToken(null);
             setUser(null);
           }
-        }
-      } catch (err) {
-        if (isMounted) {
+        } else {
+          localStorage.removeItem('fit_health_token');
+          setToken(null);
           setUser(null);
         }
+      } catch (e) {
+        console.warn('Auth init failed:', e);
       } finally {
-        if (isMounted) {
-          setLoading(false);
-        }
+        setLoading(false);
       }
     };
 
-    verifyActiveSession();
-
-    return () => {
-      isMounted = false;
-    };
+    initAuth();
   }, []);
 
-  const login = async (identifier, password, role = 'member') => {
-    const res = await api.login(identifier, password, role);
-    if (res.success && res.user) {
+  const login = async (email, password, role = 'member') => {
+    const res = await api.login(email, password, role);
+    if (res.success && res.token) {
+      localStorage.setItem('fit_health_token', res.token);
+      setToken(res.token);
       setUser(res.user);
       return res;
     }
     throw new Error(res.message || 'Login failed');
   };
 
-  const loginWithOTP = async (identifier, otp, role = 'member') => {
-    const res = await api.loginWithOTP(identifier, otp, role);
-    if (res.success && res.user) {
+  const loginWithOTP = async (email, otp, role = 'member') => {
+    const res = await api.loginWithOTP(email, otp, role);
+    if (res.success && res.token) {
+      localStorage.setItem('fit_health_token', res.token);
+      setToken(res.token);
       setUser(res.user);
       return res;
     }
@@ -67,7 +68,9 @@ export const AuthProvider = ({ children }) => {
 
   const register = async (userData) => {
     const res = await api.register(userData);
-    if (res.success && res.user) {
+    if (res.success && res.token) {
+      localStorage.setItem('fit_health_token', res.token);
+      setToken(res.token);
       setUser(res.user);
       return res;
     }
@@ -76,7 +79,9 @@ export const AuthProvider = ({ children }) => {
 
   const registerAdmin = async (adminData) => {
     const res = await api.registerAdmin(adminData);
-    if (res.success && res.user) {
+    if (res.success && res.token) {
+      localStorage.setItem('fit_health_token', res.token);
+      setToken(res.token);
       setUser(res.user);
       return res;
     }
@@ -85,12 +90,13 @@ export const AuthProvider = ({ children }) => {
 
   const logout = async () => {
     try {
-      await api.logout();
+      if (token) await api.logout();
     } catch (e) {
-      // Backend handles session invalidation & cookie destruction
-    } finally {
-      setUser(null);
+      // Ignore network error on logout
     }
+    localStorage.removeItem('fit_health_token');
+    setToken(null);
+    setUser(null);
   };
 
   const updateUserProfile = async (updates) => {
@@ -105,6 +111,7 @@ export const AuthProvider = ({ children }) => {
   return (
     <AuthContext.Provider value={{
       user,
+      token,
       loading,
       isAuthenticated: !!user,
       login,

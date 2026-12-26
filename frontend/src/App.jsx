@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import './sentinel.css';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ThemeProvider, useTheme } from './contexts/ThemeContext';
 import { FitnessProvider, useFitness } from './contexts/FitnessContext';
@@ -33,24 +32,12 @@ import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { GymFeesPage } from './pages/GymFeesPage';
 import { AddGymMemberPage } from './pages/AddGymMemberPage';
 import { GymMembersPage } from './pages/GymMembersPage';
-import { SentinelOpsPage } from './pages/SentinelOpsPage';
-import { SentinelAuthGate } from './components/sentinel/SentinelAuthGate';
 
 const AppNavigator = () => {
   const { isAuthenticated, loading, user } = useAuth();
   const { isLaptop, isMobile } = useTheme();
   const { activeTab, setActiveTab, isFeatureSelected, toggleFeatureSelection } = useFitness();
-  const [authView, setAuthView] = useState(() => {
-    if (typeof window !== 'undefined') {
-      const p = window.location.pathname.toLowerCase();
-      const h = window.location.hash.toLowerCase();
-      const s = window.location.search.toLowerCase();
-      if (p.includes('sentinel') || h.includes('sentinel') || s.includes('sentinel')) {
-        return 'sentinel';
-      }
-    }
-    return 'landing';
-  }); // 'landing' | 'splash' | 'onboarding' | 'login' | 'forgot' | 'sentinel'
+  const [authView, setAuthView] = useState('landing'); // 'landing' | 'splash' | 'onboarding' | 'login' | 'forgot'
   const [authRole, setAuthRole] = useState('member'); // 'member' | 'admin'
   const [forgotEmail, setForgotEmail] = useState('');
 
@@ -78,22 +65,6 @@ const AppNavigator = () => {
     );
   }
 
-  // Protected Sentrix / SentinelOps View:
-  // Redirects unauthenticated visitors to Sentrix Login, preserves authenticated sessions on refresh
-  if (authView === 'sentinel') {
-    if (!isAuthenticated) {
-      return <SentinelAuthGate onBack={() => setAuthView('landing')} />;
-    }
-    return (
-      <div style={{ width: '100vw', height: '100vh', background: '#070b13', overflow: 'hidden' }}>
-        <SentinelOpsPage
-          onBack={() => setAuthView('landing')}
-          onLoggedOut={() => setAuthView('sentinel')}
-        />
-      </div>
-    );
-  }
-
   // Unauthenticated views
   if (!isAuthenticated) {
     if (authView === 'landing') {
@@ -116,7 +87,6 @@ const AppNavigator = () => {
               if (role) setAuthRole(role);
               setAuthView('forgot');
             }}
-            onOpenSentinel={() => setAuthView('sentinel')}
           />
         </div>
       );
@@ -306,9 +276,6 @@ const AppNavigator = () => {
         return <ProfilePage />;
       case 'ai':
         return <AIAssistantPage />;
-      case 'sentinel':
-      case 'sentinelops':
-        return <SentinelOpsPage />;
       default:
         return <DashboardPage />;
     }
