@@ -794,6 +794,7 @@ exports.forgotPassword = async (req, res) => {
     }
 
     const cleanEmail = normalizeEmail(rawTarget);
+    const requestedMode = (req.body.role || 'member').toLowerCase().trim();
     const user = await findUserByEmail(cleanEmail);
     if (!user) {
       // Prevent user enumeration by returning standard positive acknowledgement
@@ -803,9 +804,23 @@ exports.forgotPassword = async (req, res) => {
       });
     }
 
+    const actualRole = (user.role || 'member').toLowerCase();
+    if (requestedMode === 'admin' && actualRole !== 'admin') {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied: Member accounts cannot be reset via Admin Recovery. Please switch to Member Recovery.'
+      });
+    }
+    if (requestedMode === 'member' && actualRole === 'admin') {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied: Administrator accounts cannot be reset via Member Recovery. Please switch to Admin Recovery.'
+      });
+    }
+
     req.body.email = cleanEmail;
     req.body.purpose = 'password_reset';
-    req.body.role = user.role || 'member';
+    req.body.role = actualRole;
     return exports.sendEmailOTP(req, res);
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
@@ -837,8 +852,13 @@ exports.resetPassword = async (req, res) => {
       return res.status(404).json({ success: false, message: 'User not found.' });
     }
 
-    if (role && role.toLowerCase() === 'admin' && user.role !== 'admin') {
+    const actualRole = (user.role || 'member').toLowerCase();
+    const requestedMode = (role || '').toLowerCase().trim();
+    if (requestedMode === 'admin' && actualRole !== 'admin') {
       return res.status(403).json({ success: false, message: 'Access denied: Member accounts cannot be reset via Admin Recovery.' });
+    }
+    if (requestedMode === 'member' && actualRole === 'admin') {
+      return res.status(403).json({ success: false, message: 'Access denied: Administrator accounts cannot be reset via Member Recovery.' });
     }
 
     const verifyRes = await verifyOTP(cleanEmail, String(cleanCode).trim(), 'password_reset');

@@ -77,14 +77,17 @@ export const ForgotPasswordPage = ({
     }
     setLoading(true);
     setError('');
+    setMsg('');
 
     try {
       const res = await api.resetPassword(cleanEmail, newPassword, resetCode.trim(), role);
+      setMsg(res.message || 'Password successfully updated! Redirecting to login...');
       showToast(res.message || 'Password successfully updated! You can now log in.', 'success');
       setTimeout(() => {
         onBackToLogin();
       }, 700);
     } catch (err) {
+      setMsg('');
       setError(err.message || 'Failed to reset password. Please check your verification code.');
     } finally {
       setLoading(false);
@@ -115,7 +118,7 @@ export const ForgotPasswordPage = ({
       }}>
         <button
           type="button"
-          onClick={() => { setRole('member'); setError(''); }}
+          onClick={() => { setRole('member'); setStep(1); setResetCode(''); setCountdown(0); setError(''); setMsg(''); }}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -136,7 +139,7 @@ export const ForgotPasswordPage = ({
         </button>
         <button
           type="button"
-          onClick={() => { setRole('admin'); setError(''); }}
+          onClick={() => { setRole('admin'); setStep(1); setResetCode(''); setCountdown(0); setError(''); setMsg(''); }}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -206,7 +209,7 @@ export const ForgotPasswordPage = ({
                 placeholder="Enter your email address"
                 autoComplete="email"
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => { setEmail(e.target.value); setError(''); setMsg(''); }}
                 style={{ paddingLeft: '40px' }}
                 required
               />
