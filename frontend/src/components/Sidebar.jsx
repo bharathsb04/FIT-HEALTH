@@ -56,8 +56,8 @@ export const Sidebar = () => {
   const allNavItems = [
     { key: 'dashboard', label: 'Dashboard', icon: Home, interface: 'core' },
     { key: 'add-member', label: isAdmin ? 'Add Gym Member' : 'ADD GYM', icon: Building2, interface: 'core', badge: 'ENROLL' },
-    { key: 'members', label: 'Gym Members', icon: Users, interface: 'admin' },
-    { key: 'fees', label: 'Fees Structure', icon: Banknote, interface: 'admin' },
+    { key: 'members', label: 'Gym Members', icon: Users, interface: 'admin', adminTarget: 'members' },
+    { key: 'fees', label: 'GYM FEES STRUCTURE', icon: Banknote, interface: 'admin', adminTarget: 'fees' },
     { key: 'maintenance', label: 'Gym Maintenance', icon: Wrench, interface: 'admin' },
     { key: 'notes', label: 'Gym Notes', icon: BookOpen, interface: 'admin' },
     { key: 'workout', label: 'Workout Planner', icon: Dumbbell, interface: 'workout' },
@@ -110,10 +110,17 @@ export const Sidebar = () => {
   });
 
   const handleNavClick = (item) => {
-    setActiveTab(item.key);
+    if (item.adminTarget && isAdmin) {
+      navigateToAdminSection(item.adminTarget);
+    } else {
+      setActiveTab(item.key);
+    }
   };
 
   const isItemActive = (item) => {
+    if (item.adminTarget && isAdmin) {
+      return (activeTab === 'admin' || activeTab === 'dashboard') && adminSubTab === item.adminTarget;
+    }
     return activeTab === item.key;
   };
 
