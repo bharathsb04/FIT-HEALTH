@@ -264,6 +264,188 @@ export const SUPPLEMENT_PRODUCT_CATALOG = {
       { store: 'Amazon', badge: 'Prime Superfast', inrPrice: '₹3,649', url: 'https://www.amazon.in/s?k=myprotein+impact+whey' },
       { store: 'Cultstore', badge: 'Cult Official', inrPrice: '₹3,550', url: 'https://www.cult.fit/store/nutrition/proteins' }
     ]
+  },
+  bm_whey: {
+    id: 'bm_whey',
+    name: 'BigMuscles Premium Gold Whey Protein',
+    brand: 'BigMuscles Nutrition (BM)',
+    brandCode: 'BM',
+    category: 'Protein',
+    weight: '1 kg (2.2 lbs)',
+    imageUrl: '/images/supplements/bm-premium-gold-whey.jpg',
+    fallbackImage: '/images/supplements/bm-premium-gold-whey.jpg',
+    inrPrice: '₹1,699',
+    shoppingLinks: [
+      { store: 'BigMuscles Official', badge: 'Official BM Store', inrPrice: '₹1,699', url: 'https://www.bigmusclesnutrition.com/products/premium-gold-whey-protein-1' }
+    ]
+  },
+  bm_gainer: {
+    id: 'bm_gainer',
+    name: 'BigMuscles Real Mass Gainer',
+    brand: 'BigMuscles Nutrition (BM)',
+    brandCode: 'BM',
+    category: 'Mass Gainer',
+    weight: '1 kg (2.2 lbs)',
+    imageUrl: '/images/supplements/bm-real-mass-gainer.jpg',
+    fallbackImage: '/images/supplements/bm-real-mass-gainer.jpg',
+    inrPrice: '₹729',
+    shoppingLinks: [
+      { store: 'BigMuscles Official', badge: 'Official BM Store', inrPrice: '₹729', url: 'https://www.bigmusclesnutrition.com/products/real-mass-gainer' }
+    ]
+  },
+  bm_bcaa: {
+    id: 'bm_bcaa',
+    name: 'BigMuscles Real BCAA Intra-Workout',
+    brand: 'BigMuscles Nutrition (BM)',
+    brandCode: 'BM',
+    category: 'Endurance',
+    weight: '300 g (50 Servings)',
+    imageUrl: '/images/supplements/bm-real-bcaa.jpg',
+    fallbackImage: '/images/supplements/bm-real-bcaa.jpg',
+    inrPrice: '₹599',
+    shoppingLinks: [
+      { store: 'BigMuscles Official', badge: 'Official BM Store', inrPrice: '₹599', url: 'https://www.bigmusclesnutrition.com/products/real-bcaa' }
+    ]
+  },
+  bm_creatine: {
+    id: 'bm_creatine',
+    name: 'BigMuscles Benchmark Creatine Monohydrate',
+    brand: 'BigMuscles Nutrition (BM)',
+    brandCode: 'BM',
+    category: 'Strength',
+    weight: '103 g (33 Servings)',
+    imageUrl: '/images/supplements/bm-benchmark-creatine.jpg',
+    fallbackImage: '/images/supplements/bm-benchmark-creatine.jpg',
+    inrPrice: '₹325',
+    shoppingLinks: [
+      { store: 'BigMuscles Official', badge: 'Official BM Store', inrPrice: '₹325', url: 'https://www.bigmusclesnutrition.com/products/benchmark-creatine' }
+    ]
+  },
+  bm_preworkout: {
+    id: 'bm_preworkout',
+    name: 'BigMuscles Karnage Pre-Workout',
+    brand: 'BigMuscles Nutrition (BM)',
+    brandCode: 'BM',
+    category: 'Endurance',
+    weight: '300 g (60 Servings)',
+    imageUrl: '/images/supplements/bm-karnage-preworkout.jpg',
+    fallbackImage: '/images/supplements/bm-karnage-preworkout.jpg',
+    inrPrice: '₹1,299',
+    shoppingLinks: [
+      { store: 'BigMuscles Official', badge: 'Official BM Store', inrPrice: '₹1,299', url: 'https://www.bigmusclesnutrition.com/products/karnage' }
+    ]
+  },
+  mb_whey: {
+    id: 'mb_whey',
+    name: 'MuscleBlaze 100% Whey Protein with Digestive Enzymes',
+    brand: 'MuscleBlaze (MB)',
+    brandCode: 'MB',
+    category: 'Protein',
+    weight: '2 kg (4.4 lbs / 57 Servings)',
+    imageUrl: '/images/supplements/mb-whey-protein.jpg',
+    fallbackImage: '/images/supplements/mb-whey-protein.jpg',
+    inrPrice: '₹9,499',
+    shoppingLinks: [
+      { store: 'MuscleBlaze Official', badge: 'Official MB Store', inrPrice: '₹9,499', url: 'https://www.muscleblaze.com/sv/muscleblaze-100-whey-protein-supplement-powder-with-digestive-enzyme/SP-33626' }
+    ]
+  },
+  mb_biozyme: {
+    id: 'mb_biozyme',
+    name: 'MuscleBlaze Biozyme Performance Whey',
+    brand: 'MuscleBlaze (MB)',
+    brandCode: 'MB',
+    category: 'Protein',
+    weight: '2 kg (4.4 lbs / 55 Servings)',
+    imageUrl: '/images/supplements/mb-biozyme-whey.jpg',
+    fallbackImage: '/images/supplements/mb-biozyme-whey.jpg',
+    inrPrice: '₹7,599',
+    shoppingLinks: [
+      { store: 'MuscleBlaze Official', badge: 'Official MB Store', inrPrice: '₹7,599', url: 'https://www.muscleblaze.com/sv/muscleblaze-biozyme-performance-whey/SP-88093' }
+    ]
+  },
+  mb_raw_whey: {
+    id: 'mb_raw_whey',
+    name: 'MuscleBlaze 80% Raw Whey Protein',
+    brand: 'MuscleBlaze (MB)',
+    brandCode: 'MB',
+    category: 'Protein',
+    weight: '4 kg (8.8 lbs)',
+    imageUrl: '/images/supplements/mb-raw-whey.jpg',
+    fallbackImage: '/images/supplements/mb-raw-whey.jpg',
+    inrPrice: '₹13,299',
+    shoppingLinks: [
+      { store: 'MuscleBlaze Official', badge: 'Official MB Store', inrPrice: '₹13,299', url: 'https://www.muscleblaze.com/sv/muscleblaze-80-raw-whey-protein-supplement-powder/SP-40454' }
+    ]
+  },
+  mb_gainer: {
+    id: 'mb_gainer',
+    name: 'MuscleBlaze Super Gainer XXL',
+    brand: 'MuscleBlaze (MB)',
+    brandCode: 'MB',
+    category: 'Mass Gainer',
+    weight: '3 kg (6.6 lbs)',
+    imageUrl: '/images/supplements/mb-super-gainer-xxl.jpg',
+    fallbackImage: '/images/supplements/mb-super-gainer-xxl.jpg',
+    inrPrice: '₹3,049',
+    shoppingLinks: [
+      { store: 'MuscleBlaze Official', badge: 'Official MB Store', inrPrice: '₹3,049', url: 'https://www.muscleblaze.com/sv/muscleblaze-super-gainer-xxl-weight-gainer/SP-42633' }
+    ]
+  },
+  mb_bcaa: {
+    id: 'mb_bcaa',
+    name: 'MuscleBlaze BCAA 6000 Amino Acid Powder',
+    brand: 'MuscleBlaze (MB)',
+    brandCode: 'MB',
+    category: 'Endurance',
+    weight: '400 g (0.88 lbs / 50 Servings)',
+    imageUrl: '/images/supplements/mb-bcaa-6000.jpg',
+    fallbackImage: '/images/supplements/mb-bcaa-6000.jpg',
+    inrPrice: '₹1,999',
+    shoppingLinks: [
+      { store: 'MuscleBlaze Official', badge: 'Official MB Store', inrPrice: '₹1,999', url: 'https://www.muscleblaze.com/sv/muscleblaze-bcaa-6000-amino-acid-supplement-powder/SP-33855' }
+    ]
+  },
+  mb_creatine: {
+    id: 'mb_creatine',
+    name: 'MuscleBlaze Creatine Monohydrate CreAMP',
+    brand: 'MuscleBlaze (MB)',
+    brandCode: 'MB',
+    category: 'Strength',
+    weight: '100 g (0.22 lbs / 33 Servings)',
+    imageUrl: '/images/supplements/mb-creatine-creamp.jpg',
+    fallbackImage: '/images/supplements/mb-creatine-creamp.jpg',
+    inrPrice: '₹549',
+    shoppingLinks: [
+      { store: 'MuscleBlaze Official', badge: 'Official MB Store', inrPrice: '₹549', url: 'https://www.muscleblaze.com/sv/muscleblaze-creatine-monohydrate-creamp/SP-33852' }
+    ]
+  },
+  mb_fish_oil: {
+    id: 'mb_fish_oil',
+    name: 'MuscleBlaze Omega-3 Fish Oil 1000 mg',
+    brand: 'MuscleBlaze (MB)',
+    brandCode: 'MB',
+    category: 'Joint',
+    weight: '180 Capsules',
+    imageUrl: '/images/supplements/mb-fish-oil.jpg',
+    fallbackImage: '/images/supplements/mb-fish-oil.jpg',
+    inrPrice: '₹1,449',
+    shoppingLinks: [
+      { store: 'MuscleBlaze Official', badge: 'Official MB Store', inrPrice: '₹1,449', url: 'https://www.muscleblaze.com/sv/muscleblaze-omega-3-fish-oil-1000-mg-with-180mg-epa-and-120mg-dha/SP-36756' }
+    ]
+  },
+  mb_multivitamin: {
+    id: 'mb_multivitamin',
+    name: 'MuscleBlaze MB-Vite Daily Multivitamin',
+    brand: 'MuscleBlaze (MB)',
+    brandCode: 'MB',
+    category: 'Micronutrients',
+    weight: '60 Tablets',
+    imageUrl: '/images/supplements/mb-vite-multivitamin.jpg',
+    fallbackImage: '/images/supplements/mb-vite-multivitamin.jpg',
+    inrPrice: '₹579',
+    shoppingLinks: [
+      { store: 'MuscleBlaze Official', badge: 'Official MB Store', inrPrice: '₹579', url: 'https://www.muscleblaze.com/sv/muscleblaze-mb-vite-daily-multivitamin/SP-33854' }
+    ]
   }
 };
 

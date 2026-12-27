@@ -7,9 +7,10 @@ import {
   KeyRound, Dumbbell, ShieldCheck, Zap, Smartphone,
   ChevronRight, CheckCircle2, X, Wifi, Link, SkipForward,
   UserPlus, User, Key, ArrowLeft, RefreshCw, AlertCircle,
-  Eye, EyeOff, Globe, Check
+  Globe, Check
 } from 'lucide-react';
 import { OtpPinInput } from '../components/OtpPinInput';
+import { PasswordToggleButton } from '../components/PasswordToggleButton';
 
 const COUNTRY_CODES = [
   { code: '+91', label: '🇮🇳 +91 (India)' },
@@ -75,7 +76,6 @@ export const LoginPage = ({
   const [signupConfirmPassword, setSignupConfirmPassword] = useState('');
   const [showSignupPass, setShowSignupPass] = useState(false);
   const [showSignupConfirmPass, setShowSignupConfirmPass] = useState(false);
-  const [adminInviteCode, setAdminInviteCode] = useState('');
 
   // Email OTP state (Mobile OTP authentication removed)
   const [emailOtpSent, setEmailOtpSent] = useState(false);
@@ -191,10 +191,6 @@ export const LoginPage = ({
       setError('Passwords do not match. Please ensure both password fields match.');
       return;
     }
-    if (role === 'admin' && !adminInviteCode.trim()) {
-      setError('Admin registration strictly requires an authorized Administrator Invitation Code.');
-      return;
-    }
 
     setSignupSubmitting(true);
     setError('');
@@ -226,10 +222,6 @@ export const LoginPage = ({
         confirmPassword: signupConfirmPassword,
         emailOtp: emailOtpCode.trim(),
         role,
-        ...(role === 'admin' && {
-          adminInviteCode: adminInviteCode.trim(),
-          adminSecretKey: adminInviteCode.trim()
-        }),
         age: 24,
         gender: 'Male',
         height: 175,
@@ -248,8 +240,7 @@ export const LoginPage = ({
         res = await register(payload);
       }
 
-      showToast(`🎉 Welcome to Fit Health, ${name}! Your account has been verified and created.`, 'success');
-
+      showToast(`🎉 Welcome to Fit Health, ${name}! Your ${role === 'admin' ? 'Admin' : 'Member'} account has been verified and created.`, 'success');
       if (role === 'admin') {
         setActiveTab('admin');
       } else {
@@ -336,35 +327,6 @@ export const LoginPage = ({
       }
     } catch (err) {
       setError(err.message || 'Email authentication failed.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleLoginDirectToFeature = async (featureId, featureName) => {
-    const id = loginIdentifier.trim();
-    if (!id || !password) {
-      setError('Please enter your Email or Mobile Number and Password to sign in.');
-      return;
-    }
-    setLoading(true);
-    setError('');
-    setDestinationTab(featureId);
-    try {
-      const res = await login(id, password, role);
-      if (role === 'admin' && res?.user?.role !== 'admin') {
-        throw new Error('Security Alert: Access denied. Member credentials cannot be used to log in to the Admin Portal. Please switch to the Member Login tab.');
-      }
-      setLoggedInUser(res?.user || { email: id });
-      const isAdmin = res?.user?.role === 'admin';
-      if (isAdmin) {
-        setActiveTab('admin');
-        showToast('Admin access granted.', 'success');
-      } else {
-        setStep(2);
-      }
-    } catch (err) {
-      setError(err.message || 'Login failed.');
     } finally {
       setLoading(false);
     }
@@ -694,13 +656,38 @@ export const LoginPage = ({
      RENDER — STEP 1: Credentials Form (original)
      ══════════════════════════════════════════════════════════ */
   return (
-    <div style={{
+    <div style={isModal ? {
       padding: '36px 24px',
       minHeight: '100%',
       display: 'flex',
       flexDirection: 'column',
       justifyContent: 'space-between'
+    } : {
+      minHeight: '100vh',
+      width: '100%',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      padding: '24px 16px',
+      background: 'var(--bg-primary)'
     }}>
+      <div style={isModal ? {
+        display: 'flex',
+        flexDirection: 'column',
+        justifyContent: 'space-between',
+        flex: 1
+      } : {
+        width: '100%',
+        maxWidth: '440px',
+        background: 'linear-gradient(180deg, rgba(15, 23, 42, 0.96) 0%, rgba(11, 15, 25, 0.98) 100%)',
+        border: '1px solid rgba(255, 255, 255, 0.1)',
+        borderRadius: '20px',
+        padding: '28px 24px',
+        boxShadow: '0 24px 60px rgba(0, 0, 0, 0.55)',
+        display: 'flex',
+        flexDirection: 'column',
+        justifyContent: 'space-between'
+      }}>
       <div>
         {/* Top Navigation / Modal Header */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
@@ -842,11 +829,14 @@ export const LoginPage = ({
 
           <button
             type="button"
-            onClick={onSwitchToRegister}
+            onClick={() => {
+              setAuthMode('signup');
+              setError('');
+            }}
             style={{
               padding: '10px 4px', borderRadius: '9px',
-              border: '1px dashed rgba(34, 197, 94, 0.4)',
-              background: 'rgba(34, 197, 94, 0.05)',
+              border: authMode === 'signup' ? '1px solid var(--primary)' : '1px dashed rgba(34, 197, 94, 0.4)',
+              background: authMode === 'signup' ? 'rgba(34, 197, 94, 0.16)' : 'rgba(34, 197, 94, 0.05)',
               color: 'var(--primary)',
               fontWeight: 800, fontSize: '11px', cursor: 'pointer',
               display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '5px',
@@ -888,10 +878,11 @@ export const LoginPage = ({
             onClick={() => {
               setAuthMode('signup');
               setError('');
-              if (email && !signupEmail) {
-                setSignupEmail(email.trim());
+              const candidate = (loginIdentifier || email || '').trim();
+              if (candidate.includes('@') && !signupEmail) {
+                setSignupEmail(candidate);
                 setSignupPassword(password || '');
-                const prefix = email.split('@')[0].replace(/[._0-9]/g, ' ').trim();
+                const prefix = candidate.split('@')[0].replace(/[._0-9]/g, ' ').trim();
                 setSignupName(prefix ? prefix.charAt(0).toUpperCase() + prefix.slice(1) : 'Athlete');
               }
             }}
@@ -930,7 +921,9 @@ export const LoginPage = ({
                 </span>
               </div>
               <p style={{ fontSize: '11px', color: 'var(--text-secondary)', margin: '4px 0 0', lineHeight: 1.4 }}>
-                Provide both Email Address and Mobile Number. Both contacts must be verified with their 6-digit codes before completion.
+                {role === 'admin'
+                  ? 'Verify your authorized administrator email address with a 6-digit code to register.'
+                  : 'Verify your email address with a 6-digit code to create your Fit Health Member account.'}
               </p>
             </div>
 
@@ -1002,8 +995,20 @@ export const LoginPage = ({
                   <div style={{ marginTop: '8px', padding: '10px', background: 'var(--bg-surface)', borderRadius: '10px', border: '1px solid var(--border-color)' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
                       <span style={{ fontSize: '11px', color: 'var(--cyan)', fontWeight: 700 }}>
-                        Enter 6-Digit Code Sent to Your Email:
+                        Enter 6-Digit Code Sent to {signupEmail}:
                       </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEmailOtpSent(false);
+                          setEmailOtpCode('');
+                          setEmailVerified(false);
+                          setError('');
+                        }}
+                        style={{ background: 'none', border: 'none', color: 'var(--text-muted)', fontSize: '11px', cursor: 'pointer', textDecoration: 'underline' }}
+                      >
+                        Change Email
+                      </button>
                     </div>
                     <div style={{ display: 'flex', gap: '8px' }}>
                       <input
@@ -1070,18 +1075,12 @@ export const LoginPage = ({
                     placeholder="Create a secure password"
                     value={signupPassword}
                     onChange={(e) => setSignupPassword(e.target.value)}
-                    style={{ paddingLeft: '40px', paddingRight: '40px' }}
+                    style={{ paddingLeft: '40px', paddingRight: '44px' }}
                     required
                     minLength={6}
                   />
-                  <Lock size={16} color="var(--text-muted)" style={{ position: 'absolute', left: '14px', top: '14px' }} />
-                  <button
-                    type="button"
-                    onClick={() => setShowSignupPass(!showSignupPass)}
-                    style={{ position: 'absolute', right: '12px', top: '12px', background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)' }}
-                  >
-                    {showSignupPass ? <EyeOff size={16} /> : <Eye size={16} />}
-                  </button>
+                  <Lock size={16} color="var(--text-muted)" style={{ position: 'absolute', left: '14px', top: '50%', transform: 'translateY(-50%)' }} />
+                  <PasswordToggleButton visible={showSignupPass} onToggle={() => setShowSignupPass((v) => !v)} />
                 </div>
               </div>
 
@@ -1102,44 +1101,14 @@ export const LoginPage = ({
                     placeholder="Re-enter password"
                     value={signupConfirmPassword}
                     onChange={(e) => setSignupConfirmPassword(e.target.value)}
-                    style={{ paddingLeft: '40px', paddingRight: '40px' }}
+                    style={{ paddingLeft: '40px', paddingRight: '44px' }}
                     required
                     minLength={6}
                   />
-                  <Lock size={16} color="var(--text-muted)" style={{ position: 'absolute', left: '14px', top: '14px' }} />
-                  <button
-                    type="button"
-                    onClick={() => setShowSignupConfirmPass(!showSignupConfirmPass)}
-                    style={{ position: 'absolute', right: '12px', top: '12px', background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)' }}
-                  >
-                    {showSignupConfirmPass ? <EyeOff size={16} /> : <Eye size={16} />}
-                  </button>
+                  <Lock size={16} color="var(--text-muted)" style={{ position: 'absolute', left: '14px', top: '50%', transform: 'translateY(-50%)' }} />
+                  <PasswordToggleButton visible={showSignupConfirmPass} onToggle={() => setShowSignupConfirmPass((v) => !v)} />
                 </div>
               </div>
-
-              {/* 6. Admin Invite Code (Admin Only) */}
-              {role === 'admin' && (
-                <div className="form-group" style={{ background: 'rgba(245, 158, 11, 0.08)', padding: '12px', borderRadius: '10px', border: '1px solid rgba(245, 158, 11, 0.3)' }}>
-                  <label className="form-label" style={{ color: 'var(--amber)', fontWeight: 800 }}>
-                    🛡️ Administrator Invitation Code *
-                  </label>
-                  <div style={{ position: 'relative' }}>
-                    <input
-                      type="text"
-                      className="form-input"
-                      placeholder="e.g. ADMIN-SECRET-KEY-2026"
-                      value={adminInviteCode}
-                      onChange={(e) => setAdminInviteCode(e.target.value)}
-                      style={{ paddingLeft: '40px' }}
-                      required
-                    />
-                    <Key size={16} color="var(--amber)" style={{ position: 'absolute', left: '14px', top: '14px' }} />
-                  </div>
-                  <span style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '4px', display: 'block' }}>
-                    Administrator privileges strictly require an authorized invite code issued by the facility owner.
-                  </span>
-                </div>
-              )}
 
               {/* Submit Button */}
               <button
@@ -1275,29 +1244,23 @@ export const LoginPage = ({
                       placeholder="Enter your password"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      style={{ paddingLeft: '40px', paddingRight: '40px' }}
+                      style={{ paddingLeft: '40px', paddingRight: '44px' }}
                       required
                     />
-                    <Lock size={16} color="var(--text-muted)" style={{ position: 'absolute', left: '14px', top: '14px' }} />
-                    <button
-                      type="button"
-                      onClick={() => setShowLoginPass(!showLoginPass)}
-                      style={{ position: 'absolute', right: '12px', top: '12px', background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)' }}
-                    >
-                      {showLoginPass ? <EyeOff size={16} /> : <Eye size={16} />}
-                    </button>
+                    <Lock size={16} color="var(--text-muted)" style={{ position: 'absolute', left: '14px', top: '50%', transform: 'translateY(-50%)' }} />
+                    <PasswordToggleButton visible={showLoginPass} onToggle={() => setShowLoginPass((v) => !v)} />
                   </div>
                 </div>
 
-                {/* Quick feature destination buttons */}
+                {/* Quick access destination selector */}
                 <div style={{ marginTop: '14px', marginBottom: '8px' }}>
                   <label style={{ fontSize: '11px', color: 'var(--text-secondary)', display: 'block', marginBottom: '6px' }}>
-                    Or use any of the 3 buttons to log in directly:
+                    Quick Access:
                   </label>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' }}>
                     <button
                       type="button"
-                      onClick={() => handleLoginDirectToFeature('workout', '6-Day Split Workout Planner')}
+                      onClick={() => setDestinationTab('workout')}
                       style={{
                         padding: '8px 4px', borderRadius: '10px',
                         border: destinationTab === 'workout' ? '1px solid var(--primary)' : '1px solid var(--border-color)',
@@ -1312,7 +1275,7 @@ export const LoginPage = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleLoginDirectToFeature('nutrition', 'Nutrition & Vitals Sync')}
+                      onClick={() => setDestinationTab('nutrition')}
                       style={{
                         padding: '8px 4px', borderRadius: '10px',
                         border: destinationTab === 'nutrition' ? '1px solid var(--cyan)' : '1px solid var(--border-color)',
@@ -1327,7 +1290,7 @@ export const LoginPage = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleLoginDirectToFeature('gyms', 'GPS Gym Locator')}
+                      onClick={() => setDestinationTab('gyms')}
                       style={{
                         padding: '8px 4px', borderRadius: '10px',
                         border: destinationTab === 'gyms' ? '1px solid var(--amber)' : '1px solid var(--border-color)',
@@ -1353,7 +1316,7 @@ export const LoginPage = ({
                   }}
                   disabled={loading}
                 >
-                  <span>{loading ? 'Authenticating...' : role === 'admin' ? 'Sign In to Gym Admin Portal' : 'Sign In as Gym Member'}</span>
+                  <span>{loading ? 'Authenticating...' : role === 'admin' ? 'Login to Admin Portal' : 'Login'}</span>
                   <ArrowRight size={18} />
                 </button>
               </form>
@@ -1463,22 +1426,19 @@ export const LoginPage = ({
               <button
                 type="button"
                 onClick={() => {
+                  setRole('member');
                   setAuthMode('signup');
                   setError('');
-                  if (email && !signupEmail) {
-                    setSignupEmail(email.trim());
+                  const candidate = (loginIdentifier || email || '').trim();
+                  if (candidate.includes('@') && !signupEmail) {
+                    setSignupEmail(candidate);
                     setSignupPassword(password || '');
-                    const prefix = email.split('@')[0].replace(/[._0-9]/g, ' ').trim();
+                    const prefix = candidate.split('@')[0].replace(/[._0-9]/g, ' ').trim();
                     setSignupName(prefix ? prefix.charAt(0).toUpperCase() + prefix.slice(1) : 'Athlete');
-                  } else if (loginMobile && !signupMobile) {
-                    setSignupMobile(loginMobile.trim());
-                    setSignupContactType('mobile');
-                    setSignupPassword(password || '');
-                    if (!signupName) setSignupName('Athlete');
                   }
                 }}
                 style={{
-                  color: role === 'admin' ? 'var(--amber)' : 'var(--primary)',
+                  color: 'var(--primary)',
                   fontWeight: 800,
                   background: 'none',
                   border: 'none',
@@ -1486,7 +1446,7 @@ export const LoginPage = ({
                   textDecoration: 'underline'
                 }}
               >
-                Create Account with Mobile Number or Email →
+                Create Account →
               </button>
             </>
           )}
@@ -1531,6 +1491,7 @@ export const LoginPage = ({
             </>
           )}
         </p>
+      </div>
       </div>
     </div>
   );

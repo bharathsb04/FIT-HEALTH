@@ -16,10 +16,19 @@ const getOtpEmailTemplate = ({ email, otp, purpose = 'registration', role = 'mem
   const badgeBorder = isRoleAdmin ? '#f59e0b' : '#10b981';
 
   const purposeSubjects = {
-    registration: isRoleAdmin ? 'Fit Health: Verify Your Gym Admin Account' : 'Fit Health: Verify Your Email Address',
-    login: isRoleAdmin ? 'Fit Health: Admin Portal Security Login Code' : 'Fit Health: Your Login Verification Code',
-    password_reset: 'Fit Health: Password Reset Verification Code'
+    registration: isRoleAdmin ? 'Fit Health — Verify Your Gym Admin Account' : 'Fit Health — Your Email Verification Code',
+    login: isRoleAdmin ? 'Fit Health — Admin Portal Security Login Code' : 'Fit Health — Your Login Verification Code',
+    password_reset: 'Fit Health — Password Reset Verification Code'
   };
+
+  const isReset = purpose === 'password_reset';
+  const headingTitle = isReset ? 'Password Reset Verification' : 'Email Verification';
+  const introHtml = isReset
+    ? `Hello,<br />We received a request to reset your <strong>Fit Health</strong> account password (${email}). Your 6-digit password recovery code is:`
+    : `Hello,<br />Welcome to <strong>Fit Health</strong>! Use the verification code below to verify your email address (<strong>${email}</strong>) and activate your account.`;
+  const ignoreHtml = isReset
+    ? 'If you did not request a password reset, please ignore this email and do not share the code with anyone.'
+    : 'If you did not request this verification, you can safely ignore this email. No changes will be made to your account.';
 
   const subject = purposeSubjects[purpose] || 'Your Fit Health Verification Code';
 
@@ -70,11 +79,10 @@ const getOtpEmailTemplate = ({ email, otp, purpose = 'registration', role = 'mem
           <tr>
             <td style="padding: 12px 32px 28px 32px;">
               <h1 style="margin: 0 0 12px 0; font-size: 22px; font-weight: 800; color: #ffffff; text-align: center; line-height: 1.3;">
-                Email Verification
+                ${headingTitle}
               </h1>
               <p style="margin: 0 0 20px 0; font-size: 14px; line-height: 1.6; color: #94a3b8; text-align: center;">
-                Hello,<br />
-                Welcome to <strong>Fit Health</strong>! Use the verification code below to verify your email address (<strong>${email}</strong>) and activate your account.
+                ${introHtml}
               </p>
 
               <!-- OTP Code Display Box -->
@@ -107,7 +115,7 @@ const getOtpEmailTemplate = ({ email, otp, purpose = 'registration', role = 'mem
               </table>
 
               <p style="margin: 0 0 24px 0; font-size: 12px; line-height: 1.5; color: #64748b; text-align: center;">
-                If you did not request this verification, you can safely ignore this email. No changes will be made to your account.
+                ${ignoreHtml}
               </p>
 
               <p style="margin: 0; font-size: 13px; color: #94a3b8; text-align: center;">
@@ -136,7 +144,26 @@ const getOtpEmailTemplate = ({ email, otp, purpose = 'registration', role = 'mem
   `.trim();
 
   // Clean, readable plain-text fallback
-  const text = `
+  const text = isReset
+    ? `
+Fit Health — Password Reset Verification Code
+==================================================
+
+Hello,
+
+We received a request to reset your Fit Health account password (${email}).
+
+Your 6-digit password recovery code is:
+
+${otp}
+
+This code expires in 10 minutes.
+
+If you did not request a password reset, please ignore this email and do not share the code with anyone.
+
+Fit Health Security Team
+    `.trim()
+    : `
 Fit Health - Email Verification
 ==================================================
 
@@ -156,7 +183,7 @@ If you did not request this verification, you can ignore this email.
 
 Regards,
 Fit Health Team
-  `.trim();
+    `.trim();
 
   return { subject, html, text };
 };

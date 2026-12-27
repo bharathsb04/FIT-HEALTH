@@ -2554,13 +2554,13 @@ export const AdminDashboardPage = ({ initialSubTab }) => {
               </div>
             </div>
 
-            {/* 2. GYM FEE STRUCTURE MANAGEMENT & PUBLISH CONTROLS (INR) */}
+            {/* 2. MEMBERSHIP PLANS & FEE MANAGEMENT (ADMIN ONLY) */}
             <div className="card" style={{ padding: '22px', border: '1px solid rgba(16, 185, 129, 0.35)', background: 'linear-gradient(135deg, rgba(15, 23, 42, 0.98) 0%, rgba(11, 15, 25, 1) 100%)' }}>
               <div className="flex-between" style={{ marginBottom: '18px', flexWrap: 'wrap', gap: '12px' }}>
                 <div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                     <h4 style={{ fontSize: '17px', fontWeight: 900, color: 'var(--text-primary)' }}>
-                      Gym Fees Structure & Rate Plans (₹ INR)
+                      Membership Plans &amp; Fee Management (₹ INR)
                     </h4>
                     <span className={`badge ${gymTerms?.is_published !== false ? 'badge-fitness' : 'badge-amber'}`} style={{ fontSize: '10px' }}>
                       {gymTerms?.is_published !== false ? '● PUBLISHED LIVE' : '○ DRAFT / HIDDEN'}

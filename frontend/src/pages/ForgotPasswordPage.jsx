@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../services/api';
 import { useFitness } from '../contexts/FitnessContext';
-import { KeyRound, Mail, ArrowLeft, Lock, Eye, EyeOff, RefreshCw, Shield, User } from 'lucide-react';
+import { KeyRound, Mail, ArrowLeft, Lock, RefreshCw, Shield, User } from 'lucide-react';
 import { OtpPinInput } from '../components/OtpPinInput';
+import { PasswordToggleButton } from '../components/PasswordToggleButton';
 
 export const ForgotPasswordPage = ({
   onBackToLogin,
@@ -237,7 +238,7 @@ export const ForgotPasswordPage = ({
               <label className="form-label" style={{ margin: 0 }}>6-Digit Verification Code</label>
               <button
                 type="button"
-                onClick={() => { setStep(1); setError(''); setMsg(''); }}
+                onClick={() => { setStep(1); setResetCode(''); setNewPassword(''); setConfirmPassword(''); setCountdown(0); setError(''); setMsg(''); }}
                 style={{ background: 'none', border: 'none', color: accentColor, fontSize: '12px', fontWeight: 600, cursor: 'pointer', padding: 0 }}
               >
                 Change Email
@@ -281,28 +282,11 @@ export const ForgotPasswordPage = ({
                 value={newPassword}
                 autoComplete="new-password"
                 onChange={(e) => setNewPassword(e.target.value)}
-                style={{ paddingLeft: '40px', paddingRight: '40px' }}
+                style={{ paddingLeft: '40px', paddingRight: '44px' }}
                 required
               />
-              <Lock size={16} color="var(--text-muted)" style={{ position: 'absolute', left: '14px', top: '14px' }} />
-              <button
-                type="button"
-                onClick={() => setShowPassword(!showPassword)}
-                style={{
-                  position: 'absolute',
-                  right: '12px',
-                  top: '12px',
-                  background: 'none',
-                  border: 'none',
-                  color: 'var(--text-muted)',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center'
-                }}
-                tabIndex={-1}
-              >
-                {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-              </button>
+              <Lock size={16} color="var(--text-muted)" style={{ position: 'absolute', left: '14px', top: '50%', transform: 'translateY(-50%)' }} />
+              <PasswordToggleButton visible={showPassword} onToggle={() => setShowPassword(v => !v)} />
             </div>
           </div>
 
@@ -316,10 +300,11 @@ export const ForgotPasswordPage = ({
                 value={confirmPassword}
                 autoComplete="new-password"
                 onChange={(e) => setConfirmPassword(e.target.value)}
-                style={{ paddingLeft: '40px' }}
+                style={{ paddingLeft: '40px', paddingRight: '44px' }}
                 required
               />
-              <Lock size={16} color="var(--text-muted)" style={{ position: 'absolute', left: '14px', top: '14px' }} />
+              <Lock size={16} color="var(--text-muted)" style={{ position: 'absolute', left: '14px', top: '50%', transform: 'translateY(-50%)' }} />
+              <PasswordToggleButton visible={showPassword} onToggle={() => setShowPassword(v => !v)} />
             </div>
           </div>
 

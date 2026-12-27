@@ -296,6 +296,45 @@ export const api = {
     return handleResponse(res);
   },
 
+  getWorkoutPreferences: async () => {
+    const res = await fetch(`${BASE_URL}/workouts/preferences`, {
+      headers: getAuthHeaders()
+    });
+    return handleResponse(res);
+  },
+
+  generateCustomWorkout: async (preferences) => {
+    const res = await fetch(`${BASE_URL}/workouts/generate`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(preferences)
+    });
+    return handleResponse(res);
+  },
+
+  getExerciseAlternatives: async ({ exerciseName, targetMuscle, availableEquipment, injuries, fitnessLevel }) => {
+    const params = new URLSearchParams({
+      exerciseName: exerciseName || '',
+      targetMuscle: targetMuscle || 'Chest',
+      availableEquipment: availableEquipment || '',
+      injuries: injuries || '',
+      fitnessLevel: fitnessLevel || ''
+    });
+    const res = await fetch(`${BASE_URL}/workouts/alternatives?${params.toString()}`, {
+      headers: getAuthHeaders()
+    });
+    return handleResponse(res);
+  },
+
+  replaceExercise: async (dayIndex, exerciseId, replacement) => {
+    const res = await fetch(`${BASE_URL}/workouts/replace`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ dayIndex, exerciseId, replacement })
+    });
+    return handleResponse(res);
+  },
+
   // Nutrition Tracker
   getNutrition: async (date) => {
     const query = date ? `?date=${date}` : '';
@@ -510,6 +549,54 @@ export const api = {
     const query = new URLSearchParams(params).toString();
     const res = await fetch(`${BASE_URL}/supplements${query ? `?${query}` : ''}`, {
       headers: getAuthHeaders()
+    });
+    return handleResponse(res);
+  },
+
+  getSupplementRecommendations: async () => {
+    const res = await fetch(`${BASE_URL}/supplements/recommendations`, {
+      headers: getAuthHeaders()
+    });
+    return handleResponse(res);
+  },
+
+  getSupplementWishlist: async () => {
+    const res = await fetch(`${BASE_URL}/supplements/wishlist`, {
+      headers: getAuthHeaders()
+    });
+    return handleResponse(res);
+  },
+
+  toggleSupplementWishlist: async (supplementId) => {
+    const res = await fetch(`${BASE_URL}/supplements/wishlist`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ supplementId })
+    });
+    return handleResponse(res);
+  },
+
+  getSupplementCart: async () => {
+    const res = await fetch(`${BASE_URL}/supplements/cart`, {
+      headers: getAuthHeaders()
+    });
+    return handleResponse(res);
+  },
+
+  updateSupplementCart: async (supplementId, action = 'add', quantity = 1) => {
+    const res = await fetch(`${BASE_URL}/supplements/cart`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ supplementId, action, quantity })
+    });
+    return handleResponse(res);
+  },
+
+  logSupplementNutrition: async (supplementId, servings = 1, force = false) => {
+    const res = await fetch(`${BASE_URL}/supplements/log-nutrition`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ supplementId, servings, force })
     });
     return handleResponse(res);
   },

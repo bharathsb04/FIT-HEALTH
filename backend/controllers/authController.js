@@ -399,16 +399,23 @@ exports.registerAdmin = async (req, res) => {
       confirmPassword,
       emailOtp,
       emailVerificationOtp,
-      mobileOtp,
-      mobileVerificationOtp,
-      adminInviteCode,
-      adminSecretKey,
       code
     } = req.body;
 
-    // CRITICAL ADMIN SECURITY: Check administrator authorization key / invitation token
-    const validSecret = process.env.ADMIN_INVITE_SECRET || 'FIT_ADMIN_INVITE_SECURE_KEY_2026';
-    const providedKey = (adminInviteCode || adminSecretKey || req.headers['x-admin-invite-key'] || '').trim();
+    // CRITICAL ADMIN SECURITY: Authorize admin creation strictly via:
+    // 1. Existing authenticated admin session, OR
+    // 2. Backend-configured authorized administrator email allowlist (with verified Email OTP)
+    const rawEmailForAuth = (email || '').toLowerCase().trim();
+    const defaultAuthorizedAdmins = [
+      'admin@fithealth.io',
+      (process.env.SMTP_USER || process.env.SMTP_EMAIL || '').toLowerCase().trim()
+    ].filter(Boolean);
+    const configuredAllowlist = (process.env.AUTHORIZED_ADMIN_EMAILS || '')
+      .split(',')
+      .map(e => e.toLowerCase().trim())
+      .filter(Boolean);
+    const authorizedAdminEmails = new Set([...defaultAuthorizedAdmins, ...configuredAllowlist]);
+    const isAllowlistedAdminEmail = Boolean(rawEmailForAuth && authorizedAdminEmails.has(rawEmailForAuth));
 
     // Check if request is authenticated as an existing authorized admin
     let isAuthorizedAdmin = false;
@@ -422,11 +429,11 @@ exports.registerAdmin = async (req, res) => {
       } catch (_) { }
     }
 
-    if (!isAuthorizedAdmin && (!providedKey || providedKey !== validSecret)) {
+    if (!isAuthorizedAdmin && !isAllowlistedAdminEmail) {
       return res.status(403).json({
         success: false,
         securityAlert: true,
-        message: 'Access denied: Valid administrator invitation code required to register an admin account.'
+        message: 'Access denied: This email is not authorized for Administrator registration. Contact your facility owner or use Member Sign Up.'
       });
     }
 
@@ -798,6 +805,7 @@ exports.forgotPassword = async (req, res) => {
 
     req.body.email = cleanEmail;
     req.body.purpose = 'password_reset';
+    req.body.role = user.role || 'member';
     return exports.sendEmailOTP(req, res);
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
@@ -807,7 +815,7 @@ exports.forgotPassword = async (req, res) => {
 exports.resetPassword = async (req, res) => {
   try {
     const rawTarget = req.body.email || req.body.identifier;
-    const { newPassword, code, otp } = req.body;
+    const { newPassword, confirmPassword, code, otp, role } = req.body;
     const cleanCode = code || otp;
 
     if (!isPlainString(rawTarget) || !rawTarget.includes('@')) {
@@ -816,22 +824,29 @@ exports.resetPassword = async (req, res) => {
     if (!isPlainString(newPassword) || newPassword.length < 6 || newPassword.length > 128) {
       return res.status(400).json({ success: false, message: 'New password must be between 6 and 128 characters long.' });
     }
+    if (confirmPassword !== undefined && newPassword !== confirmPassword) {
+      return res.status(400).json({ success: false, message: 'New password and confirmation password do not match.' });
+    }
     if (!cleanCode || String(cleanCode).trim().length !== 6) {
       return res.status(400).json({ success: false, message: 'A valid 6-digit verification code is required.' });
     }
 
     const cleanEmail = normalizeEmail(rawTarget);
+    const user = await findUserByEmail(cleanEmail);
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found.' });
+    }
+
+    if (role && role.toLowerCase() === 'admin' && user.role !== 'admin') {
+      return res.status(403).json({ success: false, message: 'Access denied: Member accounts cannot be reset via Admin Recovery.' });
+    }
+
     const verifyRes = await verifyOTP(cleanEmail, String(cleanCode).trim(), 'password_reset');
     if (!verifyRes.success) {
       return res.status(400).json({ success: false, message: verifyRes.message });
     }
 
     await consumeVerifiedOTP(cleanEmail, 'password_reset');
-
-    const user = await findUserByEmail(cleanEmail);
-    if (!user) {
-      return res.status(404).json({ success: false, message: 'User not found.' });
-    }
 
     const hashedPassword = bcrypt.hashSync(newPassword, 10);
     await updateUser(user.userId || user.id, {

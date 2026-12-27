@@ -4,6 +4,7 @@ import { useFitness } from '../contexts/FitnessContext';
 import { api } from '../services/api';
 import { ArrowRight, ArrowLeft, Check, Sparkles, Target, User, Activity, Dumbbell, Mail, KeyRound, X, ShieldCheck, RefreshCw } from 'lucide-react';
 import { OtpPinInput } from '../components/OtpPinInput';
+import { PasswordToggleButton } from '../components/PasswordToggleButton';
 
 export const OnboardingPage = ({ onSwitchToLogin, onSwitchToAdminLogin, onBackToLanding }) => {
   const { register, loginWithOTP, login } = useAuth();
@@ -11,6 +12,7 @@ export const OnboardingPage = ({ onSwitchToLogin, onSwitchToAdminLogin, onBackTo
   const [step, setStep] = useState(1);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
 
   // Email OTP Verification State
   const [showOtpModal, setShowOtpModal] = useState(false);
@@ -316,13 +318,17 @@ export const OnboardingPage = ({ onSwitchToLogin, onSwitchToAdminLogin, onBackTo
 
           <div className="form-group">
             <label className="form-label">Password</label>
-            <input
-              type="password"
-              className="form-input"
-              placeholder="At least 6 characters"
-              value={formData.password}
-              onChange={(e) => handleChange('password', e.target.value)}
-            />
+            <div style={{ position: 'relative' }}>
+              <input
+                type={showPassword ? 'text' : 'password'}
+                className="form-input"
+                placeholder="At least 6 characters"
+                value={formData.password}
+                onChange={(e) => handleChange('password', e.target.value)}
+                style={{ paddingRight: '44px' }}
+              />
+              <PasswordToggleButton visible={showPassword} onToggle={() => setShowPassword((v) => !v)} />
+            </div>
           </div>
 
           <div className="grid-2">

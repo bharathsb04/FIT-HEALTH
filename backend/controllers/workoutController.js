@@ -1,6 +1,10 @@
 const db = require('../data/dbStorage');
 const { defaultSplitWorkouts } = require('../data/seedData');
 const workoutLibrary = require('../data/workoutLibrary.json');
+const {
+  generatePersonalizedWorkoutPlan,
+  getAlternativesForExercise
+} = require('../services/workoutGeneratorService');
 
 exports.getWorkoutLibrary = async (req, res) => {
   try {
@@ -21,6 +25,7 @@ exports.getWorkoutLibrary = async (req, res) => {
 exports.getWorkouts = async (req, res) => {
   try {
     let plan = db.findOne('workoutPlans', p => p.userId === req.userId);
+    const preferences = db.findOne('workoutPreferences', p => p.userId === req.userId) || null;
 
     // If no plan exists yet, create default plan for user
     if (!plan) {
@@ -40,7 +45,8 @@ exports.getWorkouts = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      plan
+      plan,
+      preferences
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
@@ -247,6 +253,146 @@ exports.resetSplit = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: `Workout split reset to ${goal} 7-day cycle.`,
+      plan
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+exports.getPreferences = async (req, res) => {
+  try {
+    const preferences = db.findOne('workoutPreferences', p => p.userId === req.userId) || null;
+    return res.status(200).json({
+      success: true,
+      preferences
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+exports.generateCustomPlan = async (req, res) => {
+  try {
+    const user = db.findById('users', req.userId) || {};
+    const { preferences, plan: generatedPlan } = generatePersonalizedWorkoutPlan(req.body || {}, user);
+
+    let savedPrefs = db.findOne('workoutPreferences', p => p.userId === req.userId);
+    if (savedPrefs) {
+      db.update('workoutPreferences', savedPrefs.id, { ...preferences, userId: req.userId });
+      savedPrefs = db.findById('workoutPreferences', savedPrefs.id);
+    } else {
+      savedPrefs = db.create('workoutPreferences', { ...preferences, userId: req.userId });
+    }
+
+    let existingPlan = db.findOne('workoutPlans', p => p.userId === req.userId);
+    if (existingPlan) {
+      db.update('workoutPlans', existingPlan.id, {
+        ...generatedPlan,
+        userId: req.userId,
+        history: existingPlan.history || []
+      });
+      existingPlan = db.findById('workoutPlans', existingPlan.id);
+    } else {
+      existingPlan = db.create('workoutPlans', {
+        ...generatedPlan,
+        userId: req.userId,
+        history: []
+      });
+    }
+
+    // Keep user profile stats aligned if user exists
+    if (user && user.id) {
+      db.update('users', req.userId, {
+        age: preferences.age,
+        gender: preferences.gender,
+        height: preferences.heightCm,
+        weight: preferences.weightKg,
+        fitnessLevel: preferences.fitnessLevel,
+        primaryGoal: preferences.fitnessGoal
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: `Personalized ${preferences.workoutDaysPerWeek}-day ${preferences.fitnessGoal} plan generated and saved!`,
+      preferences: savedPrefs,
+      plan: existingPlan
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+exports.getAlternatives = async (req, res) => {
+  try {
+    const { exerciseName = '', targetMuscle = 'Chest', availableEquipment, injuries, fitnessLevel } = req.query;
+    const savedPrefs = db.findOne('workoutPreferences', p => p.userId === req.userId) || {};
+
+    const alternatives = getAlternativesForExercise({
+      exerciseName,
+      targetMuscle,
+      availableEquipment: availableEquipment || savedPrefs.availableEquipment || 'Full Gym',
+      injuries: injuries !== undefined ? injuries : (savedPrefs.injuries || ''),
+      fitnessLevel: fitnessLevel || savedPrefs.fitnessLevel || 'Intermediate'
+    });
+
+    return res.status(200).json({
+      success: true,
+      alternatives
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+exports.replaceExercise = async (req, res) => {
+  try {
+    const { dayIndex = 0, exerciseId, replacement } = req.body;
+    if (!exerciseId || !replacement || !replacement.name) {
+      return res.status(400).json({ success: false, message: 'exerciseId and replacement exercise are required.' });
+    }
+
+    const plan = db.findOne('workoutPlans', p => p.userId === req.userId);
+    if (!plan) {
+      return res.status(404).json({ success: false, message: 'Workout plan not found.' });
+    }
+
+    const day = plan.days[dayIndex];
+    if (!day) {
+      return res.status(400).json({ success: false, message: 'Invalid workout day index.' });
+    }
+
+    const idx = day.exercises.findIndex(e => e.id === exerciseId);
+    if (idx === -1) {
+      return res.status(404).json({ success: false, message: 'Exercise not found on selected day.' });
+    }
+
+    const oldEx = day.exercises[idx];
+    day.exercises[idx] = {
+      ...oldEx,
+      id: `ex_${Date.now()}_${idx}`,
+      name: replacement.name,
+      targetMuscle: replacement.targetMuscle || oldEx.targetMuscle,
+      equipment: replacement.equipment || oldEx.equipment,
+      difficulty: replacement.difficulty || oldEx.difficulty,
+      sets: Number(replacement.sets) || oldEx.sets,
+      reps: replacement.reps || oldEx.reps,
+      weight: replacement.weight || oldEx.weight,
+      restTime: Number(replacement.restTime) || oldEx.restTime,
+      imageUrl: replacement.imageUrl || oldEx.imageUrl,
+      instructions: replacement.instructions || oldEx.instructions,
+      technique: replacement.technique || replacement.instructions || oldEx.technique,
+      breathing: replacement.breathing || oldEx.breathing,
+      commonMistakes: replacement.commonMistakes || oldEx.commonMistakes,
+      completed: false
+    };
+
+    db.update('workoutPlans', plan.id, { days: plan.days });
+
+    return res.status(200).json({
+      success: true,
+      message: `Replaced "${oldEx.name}" with "${replacement.name}".`,
       plan
     });
   } catch (error) {

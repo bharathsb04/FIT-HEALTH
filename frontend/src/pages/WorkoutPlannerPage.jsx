@@ -4,6 +4,8 @@ import { useFitness } from '../contexts/FitnessContext';
 import { useAuth } from '../contexts/AuthContext';
 import { Header } from '../components/Header';
 import { getExerciseMeta } from '../components/WorkoutVideoDemonstrator';
+import { CustomizeWorkoutPanel } from '../components/CustomizeWorkoutPanel';
+import { ReplaceExerciseModal } from '../components/ReplaceExerciseModal';
 import {
   workoutLibrary,
   getExercisesByLevel,
@@ -50,13 +52,19 @@ import {
   BedDouble,
   Target,
   ArrowRight,
-  ArrowLeft
+  ArrowLeft,
+  Sliders,
+  RefreshCw
 } from 'lucide-react';
 
 export const WorkoutPlannerPage = () => {
   const { user } = useAuth();
   const { showToast, triggerRefresh } = useFitness();
   const [workoutPlan, setWorkoutPlan] = useState(null);
+  const [preferences, setPreferences] = useState(null);
+  const [showCustomizePanel, setShowCustomizePanel] = useState(false);
+  const [generatingPlan, setGeneratingPlan] = useState(false);
+  const [replaceTarget, setReplaceTarget] = useState(null);
   const [selectedDayIndex, setSelectedDayIndex] = useState(0);
   const [loading, setLoading] = useState(true);
   const [selectedLevel, setSelectedLevel] = useState(
@@ -119,11 +127,34 @@ export const WorkoutPlannerPage = () => {
       if (res.success && res.plan) {
         setWorkoutPlan(res.plan);
         setSelectedDayIndex(res.plan.activeDayIndex || 0);
+        if (res.preferences) setPreferences(res.preferences);
+        if (res.plan.fitnessLevel) setSelectedLevel(res.plan.fitnessLevel.toLowerCase());
       }
     } catch (err) {
       showToast('Could not load workout plan', 'error');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleGenerateCustomPlan = async (formPrefs) => {
+    setGeneratingPlan(true);
+    try {
+      const res = await api.generateCustomWorkout(formPrefs);
+      if (res.success && res.plan) {
+        setWorkoutPlan(res.plan);
+        if (res.preferences) setPreferences(res.preferences);
+        if (res.plan.fitnessLevel) setSelectedLevel(res.plan.fitnessLevel.toLowerCase());
+        setSelectedDayIndex(0);
+        setCurrentStepIndex(0);
+        setShowCustomizePanel(false);
+        showToast(res.message || 'Personalized workout plan generated!', 'success');
+        triggerRefresh();
+      }
+    } catch (err) {
+      showToast(err.message || 'Could not generate personalized workout plan', 'error');
+    } finally {
+      setGeneratingPlan(false);
     }
   };
 
@@ -401,19 +432,23 @@ export const WorkoutPlannerPage = () => {
   const totalExercises = enrichedExercises.length;
   const progressPercent = totalExercises > 0 ? Math.round((completedExercises / totalExercises) * 100) : 0;
 
-  // Weekly Dashboard calculations (Training Days: Days 1-6)
-  const trainingDays = days.slice(0, 6);
+  // Weekly Dashboard calculations (Dynamic Training Days vs Rest Days)
+  const trainingDays = days.filter(d => !d.isRestDay && (d.exercises?.length || 0) > 0);
   const completedDaysCount = trainingDays.filter(day => 
     day.exercises && day.exercises.length > 0 && day.exercises.every(e => e.completed)
   ).length;
-  const remainingDaysCount = Math.max(0, 6 - completedDaysCount);
+  const remainingDaysCount = Math.max(0, trainingDays.length - completedDaysCount);
   const totalWeeklyExercises = trainingDays.reduce((acc, d) => acc + (d.exercises?.length || 0), 0);
   const totalWeeklyCompletedExercises = trainingDays.reduce((acc, d) => acc + (d.exercises?.filter(e => e.completed)?.length || 0), 0);
   const weeklyProgressPercent = totalWeeklyExercises > 0
     ? Math.round((totalWeeklyCompletedExercises / totalWeeklyExercises) * 100)
     : 0;
 
-  const isRecoveryDay = selectedDayIndex === 6 || currentDay?.dayNumber === 7;
+  const isRecoveryDay = Boolean(
+    currentDay?.isRestDay ||
+    (currentDay?.targetGroup || '').toLowerCase() === 'recovery' ||
+    (selectedDayIndex === 6 && (!currentDay?.exercises || currentDay.exercises.length === 0))
+  );
 
   return (
     <div style={{ minHeight: '100%' }}>
@@ -504,7 +539,7 @@ export const WorkoutPlannerPage = () => {
                   gap: '6px'
                 }}>
                   <Flame size={13} color="#f59e0b" />
-                  INTERMEDIATE TRAINING LEVEL
+                  {(workoutPlan?.fitnessLevel || selectedLevel || 'Intermediate').toUpperCase()} TRAINING LEVEL
                 </span>
 
                 <span style={{
@@ -516,7 +551,7 @@ export const WorkoutPlannerPage = () => {
                   padding: '4px 10px',
                   borderRadius: '20px'
                 }}>
-                  Current: Week 1 of 4
+                  {workoutPlan?.isPersonalized ? '✨ Personalized Plan' : 'Current: Week 1 of 4'}
                 </span>
               </div>
 
@@ -524,12 +559,50 @@ export const WorkoutPlannerPage = () => {
                 Welcome Back, {user?.name || 'Athlete'}! 💪
               </h2>
               <p style={{ fontSize: '13px', color: 'var(--text-secondary)', margin: 0 }}>
-                7-Day Intermediate Split &bull; Correct Demonstration Photos &bull; Muscle Growth &amp; Progressive Overload
+                {workoutPlan?.splitName || '7-Day Intermediate Split'} &bull; {trainingDays.length} Training Days &bull; Progressive Overload
               </p>
             </div>
 
             {/* Quick Actions */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => setShowCustomizePanel((v) => !v)}
+                className="btn btn-sm btn-primary"
+                style={{
+                  fontSize: '11px',
+                  padding: '8px 14px',
+                  background: 'linear-gradient(135deg, #f59e0b, #d97706)',
+                  color: '#080c14',
+                  fontWeight: 800,
+                  gap: '6px',
+                  boxShadow: '0 4px 14px rgba(245, 158, 11, 0.3)'
+                }}
+              >
+                <Sliders size={13} />
+                <span>{showCustomizePanel ? 'Hide Customizer' : 'Customize My Workout'}</span>
+              </button>
+
+              {preferences && (
+                <button
+                  type="button"
+                  disabled={generatingPlan}
+                  onClick={() => handleGenerateCustomPlan(preferences)}
+                  className="btn btn-sm btn-outline"
+                  style={{
+                    fontSize: '11px',
+                    padding: '8px 12px',
+                    borderColor: 'rgba(245, 158, 11, 0.45)',
+                    color: '#fbbf24',
+                    fontWeight: 700,
+                    gap: '6px'
+                  }}
+                >
+                  <RefreshCw size={13} className={generatingPlan ? 'spin' : ''} />
+                  <span>Regenerate Plan</span>
+                </button>
+              )}
+
               <button
                 onClick={() => setShowPosterModal(true)}
                 className="btn btn-sm btn-outline"
@@ -601,10 +674,10 @@ export const WorkoutPlannerPage = () => {
                 <span style={{ fontSize: '24px', fontWeight: 900, color: '#10b981' }}>
                   {completedDaysCount}
                 </span>
-                <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>of 6 Days Target</span>
+                <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>of {trainingDays.length} Days Target</span>
               </div>
-              <span style={{ fontSize: '11px', color: completedDaysCount >= 6 ? '#10b981' : 'var(--text-muted)', marginTop: '4px', display: 'block' }}>
-                {completedDaysCount >= 6 ? '✨ Week Completed!' : `${6 - completedDaysCount} days left`}
+              <span style={{ fontSize: '11px', color: completedDaysCount >= trainingDays.length ? '#10b981' : 'var(--text-muted)', marginTop: '4px', display: 'block' }}>
+                {completedDaysCount >= trainingDays.length ? '✨ Week Completed!' : `${remainingDaysCount} days left`}
               </span>
             </div>
 
@@ -625,7 +698,7 @@ export const WorkoutPlannerPage = () => {
                 <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>Days Left</span>
               </div>
               <span style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px', display: 'block' }}>
-                + 1 Dedicated Rest Day
+                + {Math.max(0, days.length - trainingDays.length)} Dedicated Rest {days.length - trainingDays.length === 1 ? 'Day' : 'Days'}
               </span>
             </div>
 
@@ -665,7 +738,7 @@ export const WorkoutPlannerPage = () => {
             <div className="horizontal-scroll-row" style={{ gap: '8px', paddingBottom: '4px' }}>
               {days.map((day, idx) => {
                 const isSelected = selectedDayIndex === idx;
-                const isRecovery = idx === 6 || day.dayNumber === 7;
+                const isRecovery = Boolean(day.isRestDay || (day.targetGroup || '').toLowerCase() === 'recovery' || (idx === 6 && (!day.exercises || day.exercises.length === 0)));
                 const isCompleted = !isRecovery && day.exercises && day.exercises.length > 0 && day.exercises.every(e => e.completed);
                 const isUpcoming = !isCompleted && !isSelected && !isRecovery;
 
@@ -750,6 +823,18 @@ export const WorkoutPlannerPage = () => {
           </div>
         </div>
 
+        {/* PERSONALIZED WORKOUT GENERATOR PANEL */}
+        {showCustomizePanel && (
+          <CustomizeWorkoutPanel
+            initialPreferences={preferences}
+            user={user}
+            isPersonalized={Boolean(workoutPlan?.isPersonalized)}
+            generating={generatingPlan}
+            onGenerate={handleGenerateCustomPlan}
+            onClose={() => setShowCustomizePanel(false)}
+          />
+        )}
+
         {/* 8. WARM-UP & SAFETY GUIDE BANNER */}
         {!isRecoveryDay && (
           <div
@@ -771,6 +856,13 @@ export const WorkoutPlannerPage = () => {
                   <p style={{ fontSize: '11px', color: 'var(--text-muted)', margin: '2px 0 0' }}>
                     {currentDay?.warmup || 'Perform arm circles, band pull-aparts, rotator cuff activations and 2 progressive warm-up sets.'}
                   </p>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', marginTop: '6px', fontSize: '11px', color: '#cbd5e1' }}>
+                    <span>⏱️ Est. Duration: <strong>{currentDay?.estimatedDurationMinutes || 50} min</strong></span>
+                    <span>🔥 Est. Burn: <strong>~{currentDay?.caloriesBurnedEstimate || 320} kcal</strong></span>
+                    {currentDay?.progressiveOverloadTip && (
+                      <span style={{ color: '#fbbf24' }}>📈 {currentDay.progressiveOverloadTip}</span>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -1223,15 +1315,27 @@ export const WorkoutPlannerPage = () => {
                       </span>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => handleToggleComplete(ex.id, ex.completed)}
-                      className={`btn btn-sm ${ex.completed ? 'btn-success' : 'btn-outline'}`}
-                      style={{ fontSize: '12px', padding: '6px 14px', gap: '6px' }}
-                    >
-                      <CheckCircle2 size={16} />
-                      <span>{ex.completed ? 'Completed' : 'Mark Completed'}</span>
-                    </button>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <button
+                        type="button"
+                        onClick={() => setReplaceTarget(ex)}
+                        className="btn btn-sm btn-outline"
+                        style={{ fontSize: '12px', padding: '6px 12px', gap: '6px', borderColor: 'rgba(245, 158, 11, 0.45)', color: '#fbbf24' }}
+                      >
+                        <RefreshCw size={14} />
+                        <span>Replace</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleToggleComplete(ex.id, ex.completed)}
+                        className={`btn btn-sm ${ex.completed ? 'btn-success' : 'btn-outline'}`}
+                        style={{ fontSize: '12px', padding: '6px 14px', gap: '6px' }}
+                      >
+                        <CheckCircle2 size={16} />
+                        <span>{ex.completed ? 'Completed' : 'Mark Completed'}</span>
+                      </button>
+                    </div>
                   </div>
 
                   {/* Correct Demonstration Image (Real Exercise Photo, 16:9 Aspect Ratio) */}
@@ -1490,7 +1594,7 @@ export const WorkoutPlannerPage = () => {
                                 fontWeight: 800,
                                 textTransform: 'uppercase'
                               }}>
-                                INTERMEDIATE
+                                {(ex.difficulty || workoutPlan?.fitnessLevel || 'Intermediate').toUpperCase()}
                               </span>
                             </div>
 
@@ -1500,8 +1604,18 @@ export const WorkoutPlannerPage = () => {
                           </div>
                         </div>
 
-                        {/* Top Right Buttons: Step Focus */}
+                        {/* Top Right Buttons: Replace & Step Focus */}
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <button
+                            type="button"
+                            onClick={() => setReplaceTarget(ex)}
+                            className="btn btn-xs btn-outline"
+                            style={{ fontSize: '11px', padding: '6px 10px', borderColor: 'rgba(245, 158, 11, 0.4)', color: '#fbbf24', gap: '4px' }}
+                          >
+                            <RefreshCw size={12} />
+                            <span>Replace</span>
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => {
@@ -1878,6 +1992,20 @@ export const WorkoutPlannerPage = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {replaceTarget && (
+        <ReplaceExerciseModal
+          exercise={replaceTarget}
+          dayIndex={selectedDayIndex}
+          preferences={preferences}
+          onReplaced={(updatedPlan, alt) => {
+            setWorkoutPlan(updatedPlan);
+            setReplaceTarget(null);
+            showToast(`Replaced with ${alt.name}!`, 'success');
+          }}
+          onClose={() => setReplaceTarget(null)}
+        />
       )}
     </div>
   );

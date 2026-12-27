@@ -4,6 +4,9 @@ const adminController = require('../controllers/adminController');
 const feeController = require('../controllers/feeController');
 const { authMiddleware, adminOnly } = require('../middleware/authMiddleware');
 
+// Enforce Authentication & Admin Role-Based Access Control on all /api/admin routes
+router.use(authMiddleware, adminOnly);
+
 // General Admin Routes
 router.get('/dashboard', adminController.getDashboard);
 router.post('/checkin', adminController.checkInMember);

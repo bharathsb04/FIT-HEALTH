@@ -28,9 +28,9 @@ const getTransporter = (forcePort = null, forceSecure = null) => {
   const host = process.env.SMTP_HOST || 'smtp.gmail.com';
   const rawPort = forcePort || (Number(process.env.SMTP_PORT) || 465);
   const secure = forceSecure !== null ? forceSecure : (rawPort === 465 ? true : (process.env.SMTP_SECURE === 'true' && rawPort !== 587));
-  const user = process.env.SMTP_USER;
+  const user = process.env.SMTP_USER || process.env.SMTP_EMAIL;
   // Gmail 16-character app passwords frequently include spaces that must be stripped
-  const pass = (process.env.SMTP_PASS || '').replace(/\s+/g, '');
+  const pass = (process.env.SMTP_PASS || process.env.SMTP_PASSWORD || '').replace(/\s+/g, '');
 
   if (host && user && pass) {
     try {
@@ -68,7 +68,7 @@ const verifySmtpConnection = async () => {
   const mailTransporter = getTransporter();
   const host = process.env.SMTP_HOST || 'smtp.gmail.com';
   const port = process.env.SMTP_PORT || '465';
-  const user = process.env.SMTP_USER;
+  const user = process.env.SMTP_USER || process.env.SMTP_EMAIL;
 
   if (!mailTransporter) {
     return {
@@ -137,8 +137,8 @@ const sendOTPEmail = async (email, otp, purpose = 'registration', role = 'member
   }
 
   const mailTransporter = getTransporter();
-  const smtpUser = process.env.SMTP_USER;
-  const from = process.env.SMTP_FROM || `"Fit Health Security" <${smtpUser || 'no-reply@fithealth.io'}>`;
+  const smtpUser = process.env.SMTP_USER || process.env.SMTP_EMAIL;
+  const from = process.env.SMTP_FROM || process.env.EMAIL_FROM || `"Fit Health Security" <${smtpUser || 'no-reply@fithealth.io'}>`;
 
   const { subject, html, text } = getOtpEmailTemplate({
     email: cleanEmail,
