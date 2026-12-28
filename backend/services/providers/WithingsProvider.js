@@ -19,7 +19,7 @@ class WithingsProvider extends BaseHealthProvider {
 
     this.clientId = process.env.WITHINGS_CLIENT_ID || '';
     this.clientSecret = process.env.WITHINGS_CLIENT_SECRET || '';
-    this.redirectUri = process.env.WITHINGS_REDIRECT_URI || `${process.env.BACKEND_URL || 'http://localhost:5000'}/api/health/callback/withings`;
+    this.redirectUri = process.env.WITHINGS_REDIRECT_URI || `${process.env.BACKEND_URL || 'https://fit-health-pr7d.vercel.app'}/api/health/callback/withings`;
   }
 
   async connect(memberId) {

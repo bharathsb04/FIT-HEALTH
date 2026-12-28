@@ -166,10 +166,11 @@ const startServer = async () => {
   initFirebase();
   await validateEnvironment();
   app.listen(PORT, '0.0.0.0', () => {
+    const publicUrl = process.env.FRONTEND_URL || 'https://fit-health-pr7d.vercel.app/';
     console.log(`====================================================`);
-    console.log(`🚀 Fit Health Unified App Running on Localhost!`);
-    console.log(`🌐 Unified Link (Frontend + Backend): http://localhost:${PORT}`);
-    console.log(`🔗 Backend Health API: http://localhost:${PORT}/api/health`);
+    console.log(`🚀 Fit Health Live App: ${publicUrl}`);
+    console.log(`🔗 Backend Health API: ${publicUrl.replace(/\/$/, '')}/api/health`);
+    console.log(`⚙️  Local Server Listening on Port: ${PORT}`);
     console.log(`====================================================`);
   });
 };

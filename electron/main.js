@@ -16,7 +16,7 @@ function createWindow() {
     autoHideMenuBar: true
   });
 
-  mainWindow.loadURL('http://localhost:3000');
+  mainWindow.loadURL(process.env.APP_URL || 'https://fit-health-pr7d.vercel.app/');
 
   // Open external links in default OS browser
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {

@@ -19,7 +19,7 @@ class WhoopProvider extends BaseHealthProvider {
 
     this.clientId = process.env.WHOOP_CLIENT_ID || '';
     this.clientSecret = process.env.WHOOP_CLIENT_SECRET || '';
-    this.redirectUri = process.env.WHOOP_REDIRECT_URI || `${process.env.BACKEND_URL || 'http://localhost:5000'}/api/health/callback/whoop`;
+    this.redirectUri = process.env.WHOOP_REDIRECT_URI || `${process.env.BACKEND_URL || 'https://fit-health-pr7d.vercel.app'}/api/health/callback/whoop`;
   }
 
   async connect(memberId) {

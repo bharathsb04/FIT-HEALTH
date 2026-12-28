@@ -20,7 +20,7 @@ class GarminProvider extends BaseHealthProvider {
 
     this.clientId = process.env.GARMIN_CLIENT_ID || '';
     this.clientSecret = process.env.GARMIN_CLIENT_SECRET || '';
-    this.redirectUri = process.env.GARMIN_REDIRECT_URI || `${process.env.BACKEND_URL || 'http://localhost:5000'}/api/health/callback/garmin`;
+    this.redirectUri = process.env.GARMIN_REDIRECT_URI || `${process.env.BACKEND_URL || 'https://fit-health-pr7d.vercel.app'}/api/health/callback/garmin`;
   }
 
   async connect(memberId) {

@@ -55,6 +55,13 @@ for (const [key, value] of Object.entries(DEFAULTS)) {
   }
 }
 
+if (!process.env.FRONTEND_URL || !process.env.FRONTEND_URL.trim() || (process.env.VERCEL && process.env.FRONTEND_URL.includes('localhost'))) {
+  process.env.FRONTEND_URL = 'https://fit-health-pr7d.vercel.app';
+}
+if (!process.env.BACKEND_URL || !process.env.BACKEND_URL.trim() || (process.env.VERCEL && process.env.BACKEND_URL.includes('localhost'))) {
+  process.env.BACKEND_URL = 'https://fit-health-pr7d.vercel.app';
+}
+
 module.exports = {
   isLoaded: true
 };

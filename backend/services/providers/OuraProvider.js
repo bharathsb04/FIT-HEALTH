@@ -19,7 +19,7 @@ class OuraProvider extends BaseHealthProvider {
 
     this.clientId = process.env.OURA_CLIENT_ID || '';
     this.clientSecret = process.env.OURA_CLIENT_SECRET || '';
-    this.redirectUri = process.env.OURA_REDIRECT_URI || `${process.env.BACKEND_URL || 'http://localhost:5000'}/api/health/callback/oura`;
+    this.redirectUri = process.env.OURA_REDIRECT_URI || `${process.env.BACKEND_URL || 'https://fit-health-pr7d.vercel.app'}/api/health/callback/oura`;
   }
 
   async connect(memberId) {

@@ -6,22 +6,17 @@ Write-Host "                     (BCA Final Project Submission)" -ForegroundColo
 Write-Host "=========================================================================" -ForegroundColor Green
 Write-Host ""
 
-Write-Host "[1/2] Starting Node.js Backend Server on http://localhost:5000..." -ForegroundColor Cyan
+Write-Host "[1/2] Starting Node.js Backend Server (Port 5000)..." -ForegroundColor Cyan
 Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd backend; npm.cmd run start"
 
 Start-Sleep -Seconds 3
 
-Write-Host "[2/2] Starting React Mobile Client on http://localhost:3000..." -ForegroundColor Cyan
+Write-Host "[2/2] Starting React Mobile Client (Port 3000)..." -ForegroundColor Cyan
 Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd frontend; npm.cmd run dev"
 
 Write-Host ""
 Write-Host "=========================================================================" -ForegroundColor Green
 Write-Host "Services are running!" -ForegroundColor Green
-Write-Host "Unified Link (Frontend + Backend): http://localhost:5000/" -ForegroundColor Cyan
-Write-Host "Dev Frontend (Hot-Reload):          http://localhost:3000/" -ForegroundColor White
-Write-Host "Backend API:                        http://localhost:5000/api/health" -ForegroundColor White
-Write-Host ""
-Write-Host "Demo Credentials:" -ForegroundColor Yellow
-Write-Host "  Email:    alex@fithealth.io" -ForegroundColor White
-Write-Host "  Password: password123" -ForegroundColor White
+Write-Host "Live Production App:                https://fit-health-pr7d.vercel.app/" -ForegroundColor Cyan
+Write-Host "Production Health API:              https://fit-health-pr7d.vercel.app/api/health" -ForegroundColor White
 Write-Host "=========================================================================" -ForegroundColor Green

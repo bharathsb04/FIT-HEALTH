@@ -73,7 +73,7 @@ exports.handleOAuthCallback = async (req, res) => {
     if (acceptsHtml) {
       const host = req.get('host');
       const protocol = req.headers['x-forwarded-proto'] || (host && !host.includes('localhost') ? 'https' : 'http');
-      const fallbackOrigin = host ? `${protocol}://${host}` : 'http://localhost:3000';
+      const fallbackOrigin = host && !host.includes('localhost') ? `${protocol}://${host}` : 'https://fit-health-pr7d.vercel.app';
       const frontendUrl = process.env.FRONTEND_URL || fallbackOrigin;
       return res.redirect(`${frontendUrl}?connected_provider=${providerId}&status=success`);
     }

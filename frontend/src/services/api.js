@@ -21,7 +21,7 @@ const getBaseUrl = () => {
   if (typeof window !== 'undefined') {
     // If running in native Capacitor/Cordova app wrapper
     if (window.location.protocol === 'capacitor:' || window.location.protocol === 'ionic:' || window.location.protocol === 'file:') {
-      return `http://127.0.0.1:5000/api`;
+      return `https://fit-health-pr7d.vercel.app/api`;
     }
     return '/api';
   }
