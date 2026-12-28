@@ -1,7 +1,11 @@
 const db = require('../data/dbStorage');
 const { defaultGymFeePlans } = require('../data/seedData');
 const bcrypt = require('bcryptjs');
-const { findUserByEmail, saveUser, updateUser } = require('../services/userService');
+const { findUserByEmail, saveUser, updateUser, listAuthorizedAdmins, addAuthorizedAdmin, removeAuthorizedAdmin } = require('../services/userService');
+const { isValidEmailAddress, sendPaymentConfirmationEmail, sendMembershipActivatedEmail } = require('../services/emailService');
+const { generateMembershipVerificationCode, persistMembershipApplication, persistPaymentRecord } = require('../services/paymentService');
+const { notifyAdminsAboutPayment } = require('./paymentController');
+const { getFirestore } = require('../config/firebase');
 
 function syncRegisteredUsersToGymMembers() {
   const users = db.getCollection('users') || [];
@@ -1494,31 +1498,50 @@ exports.verifyMemberCode = async (req, res) => {
       });
     }
 
-    if (app.status === 'Active' || app.status === 'Enrolled') {
+    if (app.status === 'Active' || app.status === 'Enrolled' || app.membershipStatus === 'Active') {
       const membersList = db.getCollection('gymMembers') || [];
       const existingMember = membersList.find(m => m.id === app.memberId || m.membershipId === app.membershipId);
       return res.status(400).json({
         success: false,
-        message: `Application code ${cleanCode} has already been verified for ${app.name}!`,
+        message: `Application code ${cleanCode} has already been verified and activated for ${app.name}!`,
         member: existingMember
       });
     }
 
+    if (app.status === 'Rejected' || app.membershipStatus === 'Rejected') {
+      return res.status(400).json({
+        success: false,
+        message: `This application (${app.name}) has been rejected and cannot be activated.`
+      });
+    }
+
+    // Require verified payment (online or admin-confirmed cash) before activating membership
+    if (app.paymentStatus && app.paymentStatus !== 'Paid') {
+      return res.status(400).json({
+        success: false,
+        code: 'PAYMENT_NOT_VERIFIED',
+        message: `Cannot activate membership: payment status is "${app.paymentStatus}". Confirm cash payment or complete online payment verification first.`
+      });
+    }
+
     const now = new Date();
-    const durationDays = Number(app.durationDays) || 30;
-    const expiry = new Date(now.getTime() + durationDays * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+    const durationDays = Number(app.planDuration || app.durationDays) || 30;
+    const activatedAt = now.toISOString();
+    const expiresDateObj = new Date(now.getTime() + durationDays * 24 * 60 * 60 * 1000);
+    const expiry = expiresDateObj.toISOString().split('T')[0];
+    const expiresAt = expiresDateObj.toISOString();
     const newMemberId = `FH-MEM-${Math.floor(1000 + Math.random() * 9000)}`;
     const receiptNo = `REC-${now.getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
     const adminUser = req.userId ? db.findById('users', req.userId) : null;
     const adminName = adminUser?.name || 'Gym Admin Desk';
-    const cleanAppEmail = (app.email || '').toLowerCase().trim();
+    const cleanAppEmail = (app.email || app.memberEmail || '').toLowerCase().trim();
     const assignedPassword = app.temporaryPassword || `Fit@${newMemberId.replace(/\D/g, '').slice(-4) || '7829'}`;
 
     // Provision or sync member user login account
     let targetUser = await findUserByEmail(cleanAppEmail);
     if (!targetUser) {
       const newUser = {
-        id: `usr_${Date.now()}`,
+        id: app.userId || `usr_${Date.now()}`,
         name: app.name,
         email: cleanAppEmail,
         phone: app.phone || '',
@@ -1528,10 +1551,13 @@ exports.verifyMemberCode = async (req, res) => {
         gymMembership: 'Active',
         membershipStatus: 'Active',
         membershipId: newMemberId,
-        membershipPlan: app.plan || 'Monthly Pro Fitness',
+        membershipPlan: app.planName || app.plan || 'Monthly Pro Fitness',
+        gymId: app.gymId || 'gym_1',
         gymName: app.gymName || 'rsv gym and sports club',
         gymLocation: app.gymLocation || '',
         membershipExpiry: expiry,
+        activatedAt,
+        expiresAt,
         joinedDate: now.toISOString().split('T')[0],
         primaryGoal: 'General fitness',
         fitnessLevel: 'Intermediate',
@@ -1539,22 +1565,28 @@ exports.verifyMemberCode = async (req, res) => {
         createdAt: now.toISOString()
       };
       await saveUser(newUser);
+      targetUser = newUser;
     } else {
       await updateUser(targetUser.id, {
         gymStatus: 'Active',
         gymMembership: 'Active',
+        membershipStatus: 'Active',
+        gymId: app.gymId || 'gym_1',
         gymName: app.gymName || 'rsv gym and sports club',
         gymLocation: app.gymLocation || '',
         isCustomGym: Boolean(app.isCustomGym),
-        gymPlan: app.plan || 'Monthly Pro Fitness',
+        gymPlan: app.planName || app.plan || 'Monthly Pro Fitness',
+        membershipPlan: app.planName || app.plan || 'Monthly Pro Fitness',
         membershipId: newMemberId,
-        membershipExpiry: expiry
+        membershipExpiry: expiry,
+        activatedAt,
+        expiresAt
       });
     }
 
     const newMember = {
       id: `mem_${Date.now()}`,
-      userId: targetUser?.id || `usr_${Date.now()}`,
+      userId: targetUser?.id || app.userId || `usr_${Date.now()}`,
       name: app.name,
       email: cleanAppEmail,
       phone: app.phone || '',
@@ -1562,40 +1594,64 @@ exports.verifyMemberCode = async (req, res) => {
       checkInPin: newMemberId.replace(/\D/g, '').slice(-4) || '7829',
       temporaryPassword: assignedPassword,
       initialPassword: assignedPassword,
-      plan: app.plan || 'Monthly Pro Fitness',
+      plan: app.planName || app.plan || 'Monthly Pro Fitness',
       planId: app.planId || 'plan_monthly',
       durationDays,
       status: 'Active',
       joinedDate: now.toISOString().split('T')[0],
       expiryDate: expiry,
+      activatedAt,
+      expiresAt,
       amountPaid: app.amount || 1999,
       amountDue: 0,
       totalFee: app.amount || 1999,
-      paymentMode: 'Admin Verification Pass',
+      paymentMode: app.paymentMethod || 'Admin Verification Pass',
+      gateway: app.gateway || null,
+      gatewayTransactionId: app.gatewayTransactionId || null,
+      bankName: app.bankName || null,
       receiptNumber: receiptNo,
       checkInsThisMonth: 1,
       lastCheckIn: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      gymId: app.gymId || 'gym_1',
       gymName: app.gymName || 'rsv gym and sports club',
       gymLocation: app.gymLocation || '',
       isCustomGym: Boolean(app.isCustomGym),
       assignedTrainer: assignedTrainer || app.preferredTrainer || 'Coach Marcus Vance',
       notes: notes ? `${notes} (Enrolled via code ${cleanCode})` : (app.notes || `Enrolled via verification code ${cleanCode}`),
       verificationCode: cleanCode,
-      verifiedAt: now.toISOString(),
+      verifiedAt: activatedAt,
       verifiedByAdmin: adminName
     };
 
-    // Add to gymMembers
+    // Add to gymMembers (and Cloud Firestore)
     db.create('gymMembers', newMember);
 
-    // Update pendingMembers application
-    db.update('pendingMembers', p => p.id === app.id, {
+    // Update pendingMembers application (DB + Firestore)
+    const activatedApp = await persistMembershipApplication({
+      ...app,
       status: 'Active',
-      enrolledAt: now.toISOString(),
+      membershipStatus: 'Active',
+      adminApproval: 'Approved',
+      activatedAt,
+      expiresAt,
+      enrolledAt: activatedAt,
       memberId: newMember.id,
       membershipId: newMemberId,
       verifiedBy: adminName
     });
+
+    // Notify member via SMTP email upon activation
+    const isTest = req.headers['x-internal-test'] === 'fit-health-test' || process.env.NODE_ENV === 'test';
+    await sendMembershipActivatedEmail({
+      email: cleanAppEmail,
+      name: app.name,
+      gymName: newMember.gymName,
+      planName: newMember.plan,
+      membershipId: newMember.membershipId,
+      activatedAt,
+      expiresAt,
+      verificationCode: cleanCode
+    }, { isTest }).catch(() => {});
 
     // Record receipt transaction
     db.create('membershipTransactions', {
@@ -1712,6 +1768,214 @@ exports.removeAllLoginUsers = async (req, res) => {
       success: false,
       message: 'Failed to remove login users: ' + error.message
     });
+  }
+};
+
+// 20. AUTHORIZED ADMIN EMAILS MANAGEMENT (Admin Only)
+exports.getAuthorizedAdmins = async (req, res) => {
+  try {
+    const admins = await listAuthorizedAdmins();
+    return res.status(200).json({
+      success: true,
+      count: admins.length,
+      authorizedAdmins: admins
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Failed to fetch authorized admin emails: ' + error.message });
+  }
+};
+
+exports.authorizeAdminEmail = async (req, res) => {
+  try {
+    const { email, note } = req.body;
+    if (!email || !isValidEmailAddress(email)) {
+      return res.status(400).json({ success: false, message: 'Please provide a valid email address.' });
+    }
+    const addedBy = req.user?.email || req.userId || 'admin';
+    const record = await addAuthorizedAdmin(email, addedBy, note);
+    logAdminAction('AUTHORIZE_ADMIN_EMAIL', 'AuthorizedAdmin', record.id, req, { email: record.email });
+    return res.status(201).json({
+      success: true,
+      message: `${record.email} is now authorized for Administrator registration.`,
+      authorizedAdmin: record
+    });
+  } catch (error) {
+    return res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+exports.revokeAuthorizedAdminEmail = async (req, res) => {
+  try {
+    const email = decodeURIComponent(req.params.email || '').toLowerCase().trim();
+    if (!email) {
+      return res.status(400).json({ success: false, message: 'Email parameter is required.' });
+    }
+    await removeAuthorizedAdmin(email);
+    logAdminAction('REVOKE_ADMIN_EMAIL', 'AuthorizedAdmin', email, req, { email });
+    return res.status(200).json({
+      success: true,
+      message: `Removed ${email} from database-authorized admin list.`
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// 21. POST /api/admin/payments/confirm-cash (Confirm Cash Receipt & Generate Verification Code)
+exports.confirmCashPayment = async (req, res) => {
+  try {
+    const { applicationId, note } = req.body;
+    if (!applicationId) {
+      return res.status(400).json({ success: false, message: 'applicationId is required.' });
+    }
+
+    const app = db.findOne('pendingMembers', p => p.id === applicationId || p.applicationId === applicationId);
+    if (!app) {
+      return res.status(404).json({ success: false, message: 'Membership application not found.' });
+    }
+
+    if (app.paymentStatus === 'Paid' && app.verificationCode) {
+      return res.status(409).json({
+        success: false,
+        alreadyConfirmed: true,
+        verificationCode: app.verificationCode,
+        message: `Cash payment for ${app.name} is already confirmed (Code: ${app.verificationCode}).`
+      });
+    }
+
+    if (app.membershipStatus === 'Rejected' || app.status === 'Rejected') {
+      return res.status(400).json({ success: false, message: 'Rejected applications cannot be confirmed.' });
+    }
+
+    const adminUser = req.userId ? db.findById('users', req.userId) : null;
+    const adminName = adminUser?.name || req.user?.name || 'Gym Administrator';
+    const nowIso = new Date().toISOString();
+    const verificationCode = generateMembershipVerificationCode();
+    const cashTxnId = `CASH-CONF-${Math.floor(100000 + Math.random() * 900000)}`;
+
+    const updatedApp = await persistMembershipApplication({
+      ...app,
+      paymentMethod: 'Cash Payment',
+      paymentStatus: 'Paid',
+      membershipStatus: 'Pending Admin Verification',
+      status: 'Pending Admin Verification',
+      verificationCode,
+      gateway: 'Cash at Front Desk',
+      gatewayTransactionId: cashTxnId,
+      paidAt: nowIso,
+      cashConfirmedBy: adminName,
+      cashConfirmedAt: nowIso,
+      cashNote: note ? String(note).trim() : null
+    });
+
+    const existingPay = db.findOne('payments', p => p.applicationId === app.applicationId || p.applicationId === app.id);
+    const paymentRecord = await persistPaymentRecord({
+      ...(existingPay || {}),
+      id: existingPay?.id || `pay_${Date.now()}`,
+      paymentId: existingPay?.paymentId || existingPay?.id || `pay_${Date.now()}`,
+      applicationId: app.applicationId || app.id,
+      memberId: app.memberId || app.userId,
+      gymId: app.gymId,
+      gymName: app.gymName,
+      memberName: app.name,
+      memberEmail: app.email,
+      gateway: 'cash_desk',
+      gatewayTransactionId: cashTxnId,
+      amount: app.amount,
+      currency: 'INR',
+      paymentMethod: 'Cash',
+      paymentStatus: 'Paid',
+      adminConfirmation: adminName,
+      paymentDate: nowIso,
+      verifiedAt: nowIso,
+      createdAt: existingPay?.createdAt || nowIso
+    });
+
+    const isTest = req.headers['x-internal-test'] === 'fit-health-test' || process.env.NODE_ENV === 'test';
+    await sendPaymentConfirmationEmail({
+      email: updatedApp.email,
+      name: updatedApp.name,
+      gymName: updatedApp.gymName,
+      planName: updatedApp.planName || updatedApp.plan,
+      amount: updatedApp.amount,
+      durationDays: updatedApp.durationDays,
+      transactionId: cashTxnId,
+      paymentMethod: 'Cash (Confirmed by Admin)',
+      applicationId: updatedApp.applicationId,
+      verificationCode
+    }, { isTest }).catch(() => {});
+
+    await notifyAdminsAboutPayment({
+      memberName: updatedApp.name,
+      memberEmail: updatedApp.email,
+      gymName: updatedApp.gymName,
+      planName: updatedApp.planName || updatedApp.plan,
+      amount: updatedApp.amount,
+      durationDays: updatedApp.durationDays,
+      paymentMethod: 'Cash (Confirmed by Admin)',
+      paymentStatus: 'Paid',
+      transactionId: cashTxnId,
+      applicationId: updatedApp.applicationId,
+      verificationCode
+    }, { isTest });
+
+    logAdminAction('CONFIRM_CASH_PAYMENT', 'MembershipApplication', updatedApp.applicationId, req, {
+      amount: updatedApp.amount,
+      verificationCode,
+      cashTxnId
+    });
+
+    return res.status(200).json({
+      success: true,
+      verificationCode,
+      application: updatedApp,
+      payment: paymentRecord,
+      message: `Cash payment confirmed for ${updatedApp.name}! Verification code generated: ${verificationCode}`
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Failed to confirm cash payment: ' + error.message });
+  }
+};
+
+// 22. POST /api/admin/reject-member-application
+exports.rejectMembershipApplication = async (req, res) => {
+  try {
+    const { applicationId, reason = 'Rejected by administrator' } = req.body;
+    if (!applicationId) {
+      return res.status(400).json({ success: false, message: 'applicationId is required.' });
+    }
+
+    const app = db.findOne('pendingMembers', p => p.id === applicationId || p.applicationId === applicationId);
+    if (!app) {
+      return res.status(404).json({ success: false, message: 'Application not found.' });
+    }
+
+    if (app.status === 'Active' || app.membershipStatus === 'Active') {
+      return res.status(409).json({ success: false, message: 'Cannot reject an already activated membership.' });
+    }
+
+    const adminUser = req.userId ? db.findById('users', req.userId) : null;
+    const adminName = adminUser?.name || 'Gym Administrator';
+
+    const updated = await persistMembershipApplication({
+      ...app,
+      status: 'Rejected',
+      membershipStatus: 'Rejected',
+      adminApproval: 'Rejected',
+      rejectedBy: adminName,
+      rejectionReason: String(reason || '').trim(),
+      rejectedAt: new Date().toISOString()
+    });
+
+    logAdminAction('REJECT_MEMBERSHIP_APPLICATION', 'MembershipApplication', updated.applicationId, req, { reason });
+
+    return res.status(200).json({
+      success: true,
+      application: updated,
+      message: `Membership application for ${updated.name} has been rejected.`
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
   }
 };
 

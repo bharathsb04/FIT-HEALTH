@@ -54,7 +54,7 @@ export const ForgotPasswordPage = ({
       setMsg(res.message || `A 6-digit password recovery code has been dispatched to ${cleanEmail}.`);
       setResetCode('');
       setStep(2);
-      setCountdown(60);
+      setCountdown(res?.cooldownSeconds || 60);
       showToast(`Verification code sent to ${cleanEmail}`, 'info');
     } catch (err) {
       setError(err.message || 'Failed to dispatch password recovery OTP.');
@@ -80,7 +80,7 @@ export const ForgotPasswordPage = ({
     setMsg('');
 
     try {
-      const res = await api.resetPassword(cleanEmail, newPassword, resetCode.trim(), role);
+      const res = await api.resetPassword(cleanEmail, newPassword, resetCode.trim(), role, confirmPassword);
       setMsg(res.message || 'Password successfully updated! Redirecting to login...');
       showToast(res.message || 'Password successfully updated! You can now log in.', 'success');
       setTimeout(() => {

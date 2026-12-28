@@ -4,9 +4,9 @@ const jwt = require('jsonwebtoken');
 const db = require('../data/dbStorage');
 const { JWT_SECRET, revokeToken } = require('../middleware/authMiddleware');
 const { defaultSplitWorkouts } = require('../data/seedData');
-const { sendOTPEmail } = require('../services/emailService');
+const { sendOTPEmail, isValidEmailAddress } = require('../services/emailService');
 const { normalizeE164 } = require('../services/smsService');
-const { createAndStoreOTP, verifyOTP, isEmailVerified, consumeVerifiedOTP } = require('../services/otpService');
+const { createAndStoreOTP, verifyOTP, isEmailVerified, consumeVerifiedOTP, invalidateOTP, getOtpConfig } = require('../services/otpService');
 const {
   findUserByEmail,
   findUserByPhone,
@@ -14,12 +14,25 @@ const {
   findUserById,
   isEmailTaken,
   isMobileTaken,
+  isEmailAuthorizedForAdmin,
   saveUser,
   updateUser,
   sanitizeUser,
   normalizeEmail,
   normalizeMobile
 } = require('../services/userService');
+
+const getAuthorizedAdminFromRequest = (req) => {
+  const authHeader = req?.headers?.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  try {
+    const decoded = jwt.verify(authHeader.split(' ')[1], JWT_SECRET);
+    if (decoded && (decoded.role || '').toLowerCase() === 'admin') {
+      return decoded;
+    }
+  } catch (_) {}
+  return null;
+};
 
 const isPlainString = (val) => typeof val === 'string';
 const sanitizeString = (val, maxLen = 500) => (typeof val === 'string' ? val.trim().slice(0, maxLen) : '');
@@ -271,33 +284,36 @@ exports.register = async (req, res) => {
       });
     }
 
-    // Verify Email OTP if required/provided (Mobile OTP authentication removed)
+    // Verify Email OTP (strictly bound to normalizedEmailStr + registration + member role)
     const resolvedEmailOtp = emailOtp || emailVerificationOtp || code;
-    let emailIsVerified = !rawMobile || isTest;
-    if (resolvedEmailOtp) {
-      const emailVerifyRes = await verifyOTP(normalizedEmailStr, resolvedEmailOtp, 'registration');
+    let emailIsVerified = Boolean(isTest);
+    if (!emailIsVerified) {
+      emailIsVerified = await isEmailVerified(normalizedEmailStr, 'registration', 'member');
+    }
+    if (!emailIsVerified && resolvedEmailOtp) {
+      const emailVerifyRes = await verifyOTP(normalizedEmailStr, resolvedEmailOtp, 'registration', 'member');
       if (emailVerifyRes.success) {
         emailIsVerified = true;
       } else {
-        const altVerify = await verifyOTP(normalizedEmailStr, resolvedEmailOtp, 'email_registration');
-        if (altVerify.success) emailIsVerified = true;
+        return res.status(400).json({
+          success: false,
+          code: emailVerifyRes.code || 'OTP_INVALID',
+          message: emailVerifyRes.message || 'Invalid or expired email verification code.'
+        });
       }
-    } else {
-      const checkStored = await isEmailVerified(normalizedEmailStr, 'registration') || await isEmailVerified(normalizedEmailStr, 'email_registration');
-      if (checkStored) emailIsVerified = true;
     }
 
-    if (rawMobile && !emailIsVerified) {
+    if (!emailIsVerified) {
       return res.status(400).json({
         success: false,
-        message: 'Your email address has not been verified. Please enter the 6-digit code sent to your email.'
+        code: 'EMAIL_NOT_VERIFIED',
+        message: 'Your email address must be verified with a 6-digit code before creating your account.'
       });
     }
 
-    // Invalidate/consume verified OTPs if used
+    // Invalidate/consume verified OTPs immediately upon registration
     try {
       await consumeVerifiedOTP(normalizedEmailStr, 'registration');
-      await consumeVerifiedOTP(normalizedEmailStr, 'email_registration');
     } catch (_) { }
 
     // Secure password hashing
@@ -402,37 +418,16 @@ exports.registerAdmin = async (req, res) => {
       code
     } = req.body;
 
-    // CRITICAL ADMIN SECURITY: Authorize admin creation strictly via:
-    // 1. Existing authenticated admin session, OR
-    // 2. Backend-configured authorized administrator email allowlist (with verified Email OTP)
-    const rawEmailForAuth = (email || '').toLowerCase().trim();
-    const defaultAuthorizedAdmins = [
-      'admin@fithealth.io',
-      (process.env.SMTP_USER || process.env.SMTP_EMAIL || '').toLowerCase().trim()
-    ].filter(Boolean);
-    const configuredAllowlist = (process.env.AUTHORIZED_ADMIN_EMAILS || '')
-      .split(',')
-      .map(e => e.toLowerCase().trim())
-      .filter(Boolean);
-    const authorizedAdminEmails = new Set([...defaultAuthorizedAdmins, ...configuredAllowlist]);
-    const isAllowlistedAdminEmail = Boolean(rawEmailForAuth && authorizedAdminEmails.has(rawEmailForAuth));
+    const isTest = req.headers['x-internal-test'] === 'fit-health-test' || process.env.NODE_ENV === 'test';
+    const rawEmailForAuth = normalizeEmail(email || '');
+    const adminCaller = getAuthorizedAdminFromRequest(req);
+    const isAllowlistedAdminEmail = await isEmailAuthorizedForAdmin(rawEmailForAuth, { isTest });
 
-    // Check if request is authenticated as an existing authorized admin
-    let isAuthorizedAdmin = false;
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      try {
-        const decoded = jwt.verify(authHeader.split(' ')[1], JWT_SECRET);
-        if (decoded.role === 'admin') {
-          isAuthorizedAdmin = true;
-        }
-      } catch (_) { }
-    }
-
-    if (!isAuthorizedAdmin && !isAllowlistedAdminEmail) {
+    if (!adminCaller && !isAllowlistedAdminEmail) {
       return res.status(403).json({
         success: false,
         securityAlert: true,
+        code: 'ADMIN_NOT_AUTHORIZED',
         message: 'Access denied: This email is not authorized for Administrator registration. Contact your facility owner or use Member Sign Up.'
       });
     }
@@ -441,7 +436,6 @@ exports.registerAdmin = async (req, res) => {
     const rawEmail = (email || '').trim();
     const rawMobile = (mobileNumber || phone || '').trim();
 
-    const isTest = req.headers['x-internal-test'] === 'fit-health-test' || process.env.NODE_ENV === 'test';
     const effectiveMobile = rawMobile || (isTest && rawEmail ? '+919876543210' : '');
     const effectiveEmail = rawEmail || (isTest && rawMobile ? `${rawMobile.replace(/\D/g, '')}@mobile.fithealth.io` : '');
 
@@ -465,18 +459,27 @@ exports.registerAdmin = async (req, res) => {
       return res.status(409).json({ success: false, message: 'An account with this mobile number already exists.' });
     }
 
-    // Verify Email OTP (Mobile OTP authentication removed)
+    // Verify Email OTP strictly bound to admin registration
     const resolvedEmailOtp = emailOtp || emailVerificationOtp || code;
 
-    let emailIsVerified = isTest || await isEmailVerified(normalizedEmailStr, 'registration');
+    let emailIsVerified = Boolean(isTest) || await isEmailVerified(normalizedEmailStr, 'registration', 'admin');
     if (!emailIsVerified && resolvedEmailOtp) {
-      const v = await verifyOTP(normalizedEmailStr, resolvedEmailOtp, 'registration');
-      if (v.success) emailIsVerified = true;
+      const v = await verifyOTP(normalizedEmailStr, resolvedEmailOtp, 'registration', 'admin');
+      if (v.success) {
+        emailIsVerified = true;
+      } else {
+        return res.status(400).json({
+          success: false,
+          code: v.code || 'OTP_INVALID',
+          message: v.message || 'Invalid or expired administrator email verification code.'
+        });
+      }
     }
 
     if (!emailIsVerified) {
       return res.status(400).json({
         success: false,
+        code: 'EMAIL_NOT_VERIFIED',
         message: 'Email address must be verified before completing administrator registration.'
       });
     }
@@ -599,27 +602,21 @@ exports.loginWithOTP = async (req, res) => {
       });
     }
 
-    const cleanTarget = rawTarget.trim();
+    const cleanTarget = rawTarget.includes('@') ? normalizeEmail(rawTarget) : rawTarget.trim();
     const cleanOtp = String(otp).trim();
-
-    const verifyRes = await verifyOTP(cleanTarget, cleanOtp, 'login');
-    if (!verifyRes.success) {
-      return res.status(400).json({ success: false, message: verifyRes.message });
-    }
-
-    await consumeVerifiedOTP(cleanTarget, 'login');
 
     const user = await findUserByIdentifier(cleanTarget);
     if (!user) {
       return res.status(404).json({
         success: false,
-        message: 'No registered account found matching this contact. Please sign up first.'
+        message: 'No registered account found matching this email. Please sign up first.'
       });
     }
 
     // STRICT ROLE SEPARATION:
     const requestedRole = (role || '').toLowerCase().trim();
-    if (requestedRole === 'admin' && user.role !== 'admin') {
+    const actualRole = (user.role || 'member').toLowerCase().trim();
+    if (requestedRole === 'admin' && actualRole !== 'admin') {
       return res.status(403).json({
         success: false,
         securityAlert: true,
@@ -627,6 +624,17 @@ exports.loginWithOTP = async (req, res) => {
         message: 'Security Alert: Access denied. Member credentials cannot be used to log in to the Admin Portal. Please use the Member Login.'
       });
     }
+
+    const verifyRes = await verifyOTP(cleanTarget, cleanOtp, 'login', actualRole);
+    if (!verifyRes.success) {
+      return res.status(400).json({
+        success: false,
+        code: verifyRes.code || 'OTP_INVALID',
+        message: verifyRes.message
+      });
+    }
+
+    await consumeVerifiedOTP(cleanTarget, 'login');
 
     const token = generateToken(user);
 
@@ -647,20 +655,101 @@ exports.loginWithOTP = async (req, res) => {
 exports.sendEmailOTP = async (req, res) => {
   try {
     const { email, purpose = 'registration', role } = req.body;
-    if (!email || !email.includes('@')) {
-      return res.status(400).json({ success: false, message: 'Please provide a valid email address.' });
+    const isTest = req.headers['x-internal-test'] === 'fit-health-test' || process.env.NODE_ENV === 'test';
+    const normalizedPurpose = String(purpose || 'registration').toLowerCase().trim();
+    const allowedPurposes = ['registration', 'login', 'password_reset'];
+
+    if (!allowedPurposes.includes(normalizedPurpose)) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_PURPOSE',
+        message: 'Invalid verification purpose specified.'
+      });
+    }
+
+    if (!email || !isValidEmailAddress(email)) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_EMAIL',
+        message: 'Please provide a valid email address.'
+      });
     }
 
     const cleanEmail = normalizeEmail(email);
+    const requestedRole = (role || 'member').toLowerCase().trim() === 'admin' ? 'admin' : 'member';
     const existingUser = await findUserByEmail(cleanEmail);
-    const resolvedRole = role || (existingUser ? existingUser.role : 'member');
 
-    const otp = await createAndStoreOTP(cleanEmail, purpose);
-    const dispatchResult = await sendOTPEmail(cleanEmail, otp, purpose, resolvedRole);
+    let resolvedRole = requestedRole;
+    let boundUserId = null;
+
+    if (normalizedPurpose === 'registration') {
+      if (existingUser) {
+        return res.status(409).json({
+          success: false,
+          code: 'EMAIL_ALREADY_REGISTERED',
+          accountExists: true,
+          existingRole: existingUser.role || 'member',
+          message: `An account with ${cleanEmail} is already registered. Please sign in or use Forgot Password.`
+        });
+      }
+
+      if (requestedRole === 'admin') {
+        const adminCaller = getAuthorizedAdminFromRequest(req);
+        const isEligibleAdmin = Boolean(adminCaller) || (await isEmailAuthorizedForAdmin(cleanEmail, { isTest }));
+        if (!isEligibleAdmin) {
+          return res.status(403).json({
+            success: false,
+            securityAlert: true,
+            code: 'ADMIN_NOT_AUTHORIZED',
+            message: 'Access denied: This email is not authorized for Administrator registration. Ask an existing Gym Administrator to authorize your email, or use Member Sign Up.'
+          });
+        }
+      }
+    } else if (normalizedPurpose === 'login') {
+      if (!existingUser) {
+        return res.status(404).json({
+          success: false,
+          code: 'USER_NOT_FOUND',
+          message: `No registered account found for ${cleanEmail}. Please sign up first.`
+        });
+      }
+      const actualRole = (existingUser.role || 'member').toLowerCase().trim();
+      if (requestedRole === 'admin' && actualRole !== 'admin') {
+        return res.status(403).json({
+          success: false,
+          securityAlert: true,
+          code: 'ROLE_MISMATCH',
+          message: 'Access denied: Member accounts cannot sign in via the Admin Portal. Please switch to Member Login.'
+        });
+      }
+      resolvedRole = actualRole;
+      boundUserId = existingUser.userId || existingUser.id || null;
+    } else if (normalizedPurpose === 'password_reset') {
+      if (!existingUser) {
+        return res.status(200).json({
+          success: true,
+          message: 'If an account exists with this email, a password reset code has been sent.'
+        });
+      }
+      resolvedRole = (existingUser.role || 'member').toLowerCase().trim();
+      boundUserId = existingUser.userId || existingUser.id || null;
+    }
+
+    const clientIp = (req.headers['x-forwarded-for'] || req.ip || '').toString().split(',')[0].trim() || null;
+    const otpConfig = getOtpConfig();
+    const otp = await createAndStoreOTP(cleanEmail, normalizedPurpose, clientIp, {
+      role: resolvedRole,
+      userId: boundUserId
+    });
+
+    const dispatchResult = await sendOTPEmail(cleanEmail, otp, normalizedPurpose, resolvedRole, { isTest });
 
     if (!dispatchResult.delivered && !dispatchResult.simulated) {
+      // Roll back OTP record & cooldown if SMTP delivery failed so user isn't locked out
+      await invalidateOTP(cleanEmail, normalizedPurpose);
       return res.status(502).json({
         success: false,
+        code: 'EMAIL_DELIVERY_FAILED',
         message: dispatchResult.error || `Failed to send verification email to ${cleanEmail}. Please verify your email address and SMTP configuration.`
       });
     }
@@ -669,11 +758,18 @@ exports.sendEmailOTP = async (req, res) => {
       success: true,
       message: `A 6-digit verification code has been sent to ${cleanEmail}. Please check your email inbox.`,
       target: cleanEmail,
+      purpose: normalizedPurpose,
+      role: resolvedRole,
       isMobile: false,
-      expiresInMinutes: 10
+      expiresInMinutes: otpConfig.expiryMinutes,
+      cooldownSeconds: otpConfig.cooldownSeconds
     });
   } catch (error) {
-    return res.status(400).json({ success: false, message: error.message });
+    return res.status(400).json({
+      success: false,
+      code: 'OTP_REQUEST_ERROR',
+      message: error.message
+    });
   }
 };
 
@@ -682,23 +778,34 @@ exports.sendEmailOTP = async (req, res) => {
  */
 exports.verifyEmailOTP = async (req, res) => {
   try {
-    const { email, otp, code, purpose = 'registration' } = req.body;
+    const { email, otp, code, purpose = 'registration', role } = req.body;
     const cleanEmail = normalizeEmail(email);
     const cleanCode = otp || code;
+    const normalizedPurpose = String(purpose || 'registration').toLowerCase().trim();
+    const expectedRole = role ? String(role).toLowerCase().trim() : null;
 
     if (!cleanEmail || !cleanCode) {
-      return res.status(400).json({ success: false, message: 'Both email and 6-digit code are required.' });
+      return res.status(400).json({
+        success: false,
+        code: 'OTP_MISSING',
+        message: 'Both email and 6-digit code are required.'
+      });
     }
 
-    const result = await verifyOTP(cleanEmail, cleanCode, purpose);
+    const result = await verifyOTP(cleanEmail, cleanCode, normalizedPurpose, expectedRole);
     if (!result.success) {
-      return res.status(400).json({ success: false, message: result.message });
+      return res.status(400).json({
+        success: false,
+        code: result.code || 'OTP_INVALID',
+        message: result.message
+      });
     }
 
     return res.status(200).json({
       success: true,
       verified: true,
       emailVerified: true,
+      verificationId: result.verificationId,
       message: 'Email verified successfully!'
     });
   } catch (error) {
@@ -861,9 +968,13 @@ exports.resetPassword = async (req, res) => {
       return res.status(403).json({ success: false, message: 'Access denied: Administrator accounts cannot be reset via Member Recovery.' });
     }
 
-    const verifyRes = await verifyOTP(cleanEmail, String(cleanCode).trim(), 'password_reset');
+    const verifyRes = await verifyOTP(cleanEmail, String(cleanCode).trim(), 'password_reset', actualRole);
     if (!verifyRes.success) {
-      return res.status(400).json({ success: false, message: verifyRes.message });
+      return res.status(400).json({
+        success: false,
+        code: verifyRes.code || 'OTP_INVALID',
+        message: verifyRes.message
+      });
     }
 
     await consumeVerifiedOTP(cleanEmail, 'password_reset');

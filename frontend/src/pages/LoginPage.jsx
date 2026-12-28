@@ -84,16 +84,27 @@ export const LoginPage = ({
   const [sendingEmailOtp, setSendingEmailOtp] = useState(false);
   const [verifyingEmailOtp, setVerifyingEmailOtp] = useState(false);
   const [emailCooldown, setEmailCooldown] = useState(0);
+  const [emailStatus, setEmailStatus] = useState({ state: 'idle', message: '' });
 
   const [signupSubmitting, setSignupSubmitting] = useState(false);
 
-  // Cooldown timer
+  // Cooldown timers
+  const [loginEmailCooldown, setLoginEmailCooldown] = useState(0);
+  const [loginEmailStatus, setLoginEmailStatus] = useState({ state: 'idle', message: '' });
+
   useEffect(() => {
     if (emailCooldown > 0) {
       const timer = setTimeout(() => setEmailCooldown(c => c - 1), 1000);
       return () => clearTimeout(timer);
     }
   }, [emailCooldown]);
+
+  useEffect(() => {
+    if (loginEmailCooldown > 0) {
+      const timer = setTimeout(() => setLoginEmailCooldown(c => c - 1), 1000);
+      return () => clearTimeout(timer);
+    }
+  }, [loginEmailCooldown]);
 
   /* ─── Login State ─── */
   const [authMethod, setAuthMethod] = useState('password'); // 'password' | 'email_otp'
@@ -123,19 +134,30 @@ export const LoginPage = ({
   const handleSendEmailOTP = async () => {
     const cleanEmail = signupEmail.trim();
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      setError('Please provide a valid email address first.');
+      const msg = 'Please provide a valid email address first.';
+      setError(msg);
+      setEmailStatus({ state: 'failed', message: msg });
       return;
     }
     setSendingEmailOtp(true);
     setError('');
+    setEmailVerified(false);
+    setEmailStatus({ state: 'sending', message: 'Sending verification code...' });
     try {
       const res = await api.sendEmailOTP(cleanEmail, 'registration', role);
       setEmailOtpSent(true);
-      setEmailCooldown(60);
-      showToast(res?.message || `6-digit verification code sent to ${cleanEmail}. Check your email inbox.`, 'success');
+      setEmailOtpCode('');
+      setEmailCooldown(res?.cooldownSeconds || 60);
+      const okMsg = res?.message || `Code sent successfully to ${cleanEmail}. Check your email inbox.`;
+      setEmailStatus({ state: 'sent', message: okMsg });
+      showToast(okMsg, 'success');
     } catch (err) {
-      setError(err.message || 'Failed to send email verification code.');
-      showToast(err.message || 'Email dispatch failed', 'error');
+      const failMsg = err.message || 'Email delivery failed. Please check your email address and try again.';
+      setEmailOtpSent(false);
+      setEmailVerified(false);
+      setEmailStatus({ state: 'failed', message: failMsg });
+      setError(failMsg);
+      showToast(failMsg, 'error');
     } finally {
       setSendingEmailOtp(false);
     }
@@ -145,21 +167,31 @@ export const LoginPage = ({
     const cleanEmail = signupEmail.trim();
     const code = emailOtpCode.trim();
     if (!code || code.length !== 6) {
-      setError('Please enter the 6-digit code received on your email.');
+      const msg = 'Please enter the 6-digit verification code sent to your email.';
+      setError(msg);
+      setEmailStatus({ state: 'error', message: msg });
       return;
     }
     setVerifyingEmailOtp(true);
     setError('');
+    setEmailStatus({ state: 'verifying', message: 'Verifying 6-digit code...' });
     try {
-      const res = await api.verifyEmailOTP(cleanEmail, code, 'registration');
-      if (res.success) {
+      const res = await api.verifyEmailOTP(cleanEmail, code, 'registration', role);
+      if (res.success && res.verified) {
         setEmailVerified(true);
-        showToast('✓ Email address successfully verified!', 'success');
+        setEmailStatus({ state: 'verified', message: 'Email verified successfully!' });
+        showToast('✓ Email verified successfully!', 'success');
       } else {
-        setError(res.message || 'Email verification failed.');
+        const errMsg = res.message || 'Verification code incorrect.';
+        setEmailVerified(false);
+        setEmailStatus({ state: 'error', message: errMsg });
+        setError(errMsg);
       }
     } catch (err) {
-      setError(err.message || 'Invalid or expired email verification code.');
+      const errMsg = err.message || 'Verification code incorrect or expired.';
+      setEmailVerified(false);
+      setEmailStatus({ state: 'error', message: errMsg });
+      setError(errMsg);
     } finally {
       setVerifyingEmailOtp(false);
     }
@@ -196,20 +228,22 @@ export const LoginPage = ({
     setError('');
 
     try {
-      // Auto-verify email OTP if user entered 6 digits without clicking verify
       let isEmailDone = emailVerified;
-      if (!isEmailDone && emailOtpCode.trim().length === 6) {
-        try {
-          const vEmail = await api.verifyEmailOTP(cleanEmail, emailOtpCode.trim(), 'registration');
-          if (vEmail.success) {
-            isEmailDone = true;
-            setEmailVerified(true);
-          }
-        } catch (_) {}
+      if (!isEmailDone) {
+        if (emailOtpCode.trim().length !== 6) {
+          throw new Error('Please verify your email address with the 6-digit code sent to your inbox first.');
+        }
+        const vEmail = await api.verifyEmailOTP(cleanEmail, emailOtpCode.trim(), 'registration', role);
+        if (!vEmail.success || !vEmail.verified) {
+          throw new Error(vEmail.message || 'Verification code incorrect or expired.');
+        }
+        isEmailDone = true;
+        setEmailVerified(true);
+        setEmailStatus({ state: 'verified', message: 'Email verified successfully!' });
       }
 
       if (!isEmailDone) {
-        throw new Error('Please enter the 6-digit verification code sent to your email.');
+        throw new Error('Your email address has not been verified yet.');
       }
 
       const payload = {
@@ -287,17 +321,27 @@ export const LoginPage = ({
   const handleSendEmailLoginOTP = async () => {
     const clean = loginEmail.trim();
     if (!clean || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
-      setError('Please provide a valid registered email address.');
+      const msg = 'Please provide a valid registered email address.';
+      setError(msg);
+      setLoginEmailStatus({ state: 'failed', message: msg });
       return;
     }
     setSendingEmailLoginOtp(true);
     setError('');
+    setLoginEmailStatus({ state: 'sending', message: 'Sending login verification code...' });
     try {
       const res = await api.sendEmailOTP(clean, 'login', role);
       setEmailLoginOtpSent(true);
-      showToast(res?.message || `6-digit authentication code sent to ${clean}. Please check your email inbox.`, 'success');
+      setEmailLoginOtpCode('');
+      setLoginEmailCooldown(res?.cooldownSeconds || 60);
+      const okMsg = res?.message || `Code sent successfully to ${clean}. Please check your email inbox.`;
+      setLoginEmailStatus({ state: 'sent', message: okMsg });
+      showToast(okMsg, 'success');
     } catch (err) {
-      setError(err.message || 'Failed to dispatch email login code.');
+      const failMsg = err.message || 'Email delivery failed. Unable to send login OTP.';
+      setEmailLoginOtpSent(false);
+      setLoginEmailStatus({ state: 'failed', message: failMsg });
+      setError(failMsg);
     } finally {
       setSendingEmailLoginOtp(false);
     }
@@ -332,9 +376,22 @@ export const LoginPage = ({
     }
   };
 
+  const resetOtpUiState = () => {
+    setEmailOtpSent(false);
+    setEmailOtpCode('');
+    setEmailVerified(false);
+    setEmailCooldown(0);
+    setEmailStatus({ state: 'idle', message: '' });
+    setEmailLoginOtpSent(false);
+    setEmailLoginOtpCode('');
+    setLoginEmailCooldown(0);
+    setLoginEmailStatus({ state: 'idle', message: '' });
+  };
+
   const handleSelectRole = (selectedRole) => {
     setRole(selectedRole);
     setError('');
+    resetOtpUiState();
     if (selectedRole === 'admin') {
       showToast('Switched to Gym Admin portal', 'info');
     } else {
@@ -969,9 +1026,17 @@ export const LoginPage = ({
                     <input
                       type="email"
                       className="form-input"
-                      placeholder="e.g. athlete@fithealth.io"
+                      placeholder={role === 'admin' ? 'Enter authorized admin email' : 'Enter your email address'}
                       value={signupEmail}
-                      onChange={(e) => { setSignupEmail(e.target.value); setEmailVerified(false); }}
+                      onChange={(e) => {
+                        setSignupEmail(e.target.value);
+                        setEmailVerified(false);
+                        setEmailOtpSent(false);
+                        setEmailOtpCode('');
+                        setEmailCooldown(0);
+                        setEmailStatus({ state: 'idle', message: '' });
+                        setError('');
+                      }}
                       style={{ paddingLeft: '40px' }}
                       required
                     />
@@ -985,17 +1050,61 @@ export const LoginPage = ({
                       className="btn btn-secondary"
                       style={{ height: '44px', whiteSpace: 'nowrap', fontSize: '11px', fontWeight: 800, padding: '0 12px' }}
                     >
-                      {sendingEmailOtp ? 'Sending...' : emailCooldown > 0 ? `Resend (${emailCooldown}s)` : emailOtpSent ? 'Resend Code' : 'Send Email OTP'}
+                      {sendingEmailOtp ? 'Sending...' : emailCooldown > 0 ? `Resend (${emailCooldown}s)` : emailOtpSent ? 'Resend' : 'Send OTP'}
                     </button>
                   )}
                 </div>
 
-                {/* Email OTP Input Box */}
+                {/* Explicit Email Verification Status Banner */}
+                {emailStatus.state !== 'idle' && (
+                  <div
+                    style={{
+                      marginTop: '8px',
+                      padding: '8px 12px',
+                      borderRadius: '8px',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      background:
+                        emailStatus.state === 'verified'
+                          ? 'rgba(16, 185, 129, 0.14)'
+                          : emailStatus.state === 'sent'
+                            ? 'rgba(6, 182, 212, 0.12)'
+                            : emailStatus.state === 'sending' || emailStatus.state === 'verifying'
+                              ? 'rgba(245, 158, 11, 0.12)'
+                              : 'rgba(239, 68, 68, 0.12)',
+                      border: `1px solid ${
+                        emailStatus.state === 'verified'
+                          ? 'rgba(16, 185, 129, 0.4)'
+                          : emailStatus.state === 'sent'
+                            ? 'rgba(6, 182, 212, 0.4)'
+                            : emailStatus.state === 'sending' || emailStatus.state === 'verifying'
+                              ? 'rgba(245, 158, 11, 0.4)'
+                              : 'rgba(239, 68, 68, 0.4)'
+                      }`,
+                      color:
+                        emailStatus.state === 'verified'
+                          ? 'var(--primary)'
+                          : emailStatus.state === 'sent'
+                            ? 'var(--cyan)'
+                            : emailStatus.state === 'sending' || emailStatus.state === 'verifying'
+                              ? 'var(--amber)'
+                              : 'var(--rose)'
+                    }}
+                  >
+                    {emailStatus.state === 'verified' ? <CheckCircle2 size={14} /> : <Mail size={14} />}
+                    <span>{emailStatus.message}</span>
+                  </div>
+                )}
+
+                {/* Email OTP Input Box (Shown ONLY after backend confirms code sent) */}
                 {emailOtpSent && !emailVerified && (
                   <div style={{ marginTop: '8px', padding: '10px', background: 'var(--bg-surface)', borderRadius: '10px', border: '1px solid var(--border-color)' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
                       <span style={{ fontSize: '11px', color: 'var(--cyan)', fontWeight: 700 }}>
-                        Enter 6-Digit Code Sent to {signupEmail}:
+                        Enter 6-Digit Verification Code ({signupEmail}):
                       </span>
                       <button
                         type="button"
@@ -1003,6 +1112,8 @@ export const LoginPage = ({
                           setEmailOtpSent(false);
                           setEmailOtpCode('');
                           setEmailVerified(false);
+                          setEmailCooldown(0);
+                          setEmailStatus({ state: 'idle', message: '' });
                           setError('');
                         }}
                         style={{ background: 'none', border: 'none', color: 'var(--text-muted)', fontSize: '11px', cursor: 'pointer', textDecoration: 'underline' }}
@@ -1015,7 +1126,7 @@ export const LoginPage = ({
                         type="text"
                         maxLength={6}
                         className="form-input"
-                        placeholder="6-digit email code"
+                        placeholder="6-digit verification code"
                         value={emailOtpCode}
                         onChange={(e) => setEmailOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                         style={{ textAlign: 'center', letterSpacing: '4px', fontWeight: 800 }}
@@ -1025,7 +1136,7 @@ export const LoginPage = ({
                         onClick={handleVerifyEmailOTP}
                         disabled={verifyingEmailOtp || emailOtpCode.length !== 6}
                         className="btn btn-primary"
-                        style={{ height: '44px', padding: '0 14px', fontSize: '11px', fontWeight: 800 }}
+                        style={{ height: '44px', padding: '0 14px', fontSize: '11px', fontWeight: 800, whiteSpace: 'nowrap' }}
                       >
                         {verifyingEmailOtp ? 'Verifying...' : 'Verify Email'}
                       </button>
@@ -1331,15 +1442,37 @@ export const LoginPage = ({
                     <input
                       type="email"
                       className="form-input"
-                      placeholder="e.g. athlete@fithealth.io"
+                      placeholder="Enter your registered email address"
                       value={loginEmail}
-                      onChange={(e) => { setEmailLoginOtpSent(false); setLoginEmail(e.target.value); }}
+                      onChange={(e) => {
+                        setEmailLoginOtpSent(false);
+                        setEmailLoginOtpCode('');
+                        setLoginEmailCooldown(0);
+                        setLoginEmailStatus({ state: 'idle', message: '' });
+                        setLoginEmail(e.target.value);
+                        setError('');
+                      }}
                       style={{ paddingLeft: '40px' }}
                       required
                     />
                     <Mail size={16} color="var(--text-muted)" style={{ position: 'absolute', left: '14px', top: '14px' }} />
                   </div>
                 </div>
+
+                {loginEmailStatus.state !== 'idle' && (
+                  <div style={{
+                    marginBottom: '12px',
+                    padding: '8px 12px',
+                    borderRadius: '8px',
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    background: loginEmailStatus.state === 'sent' ? 'rgba(6, 182, 212, 0.12)' : loginEmailStatus.state === 'sending' ? 'rgba(245, 158, 11, 0.12)' : 'rgba(239, 68, 68, 0.12)',
+                    border: `1px solid ${loginEmailStatus.state === 'sent' ? 'rgba(6, 182, 212, 0.4)' : loginEmailStatus.state === 'sending' ? 'rgba(245, 158, 11, 0.4)' : 'rgba(239, 68, 68, 0.4)'}`,
+                    color: loginEmailStatus.state === 'sent' ? 'var(--cyan)' : loginEmailStatus.state === 'sending' ? 'var(--amber)' : 'var(--rose)'
+                  }}>
+                    {loginEmailStatus.message}
+                  </div>
+                )}
 
                 {!emailLoginOtpSent ? (
                   <button
@@ -1364,7 +1497,11 @@ export const LoginPage = ({
                         </label>
                         <button
                           type="button"
-                          onClick={() => setEmailLoginOtpSent(false)}
+                          onClick={() => {
+                            setEmailLoginOtpSent(false);
+                            setEmailLoginOtpCode('');
+                            setLoginEmailStatus({ state: 'idle', message: '' });
+                          }}
                           style={{ background: 'none', border: 'none', color: 'var(--text-muted)', fontSize: '11px', cursor: 'pointer' }}
                         >
                           Change Email
@@ -1378,6 +1515,22 @@ export const LoginPage = ({
                         error={Boolean(error)}
                         autoFocus={true}
                       />
+
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px' }}>
+                        <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Expires in 10 minutes</span>
+                        {loginEmailCooldown > 0 ? (
+                          <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Resend in {loginEmailCooldown}s</span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={handleSendEmailLoginOTP}
+                            disabled={sendingEmailLoginOtp}
+                            style={{ background: 'none', border: 'none', color: 'var(--cyan)', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}
+                          >
+                            {sendingEmailLoginOtp ? 'Sending...' : 'Resend Code'}
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     <button

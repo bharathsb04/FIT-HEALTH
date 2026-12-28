@@ -2,6 +2,8 @@ const db = require('../data/dbStorage');
 const { defaultGymFeePlans } = require('../data/seedData');
 const { updateUser } = require('../services/userService');
 const { getFirestore } = require('../config/firebase');
+const { sendGymMembershipVerificationEmail, isValidEmailAddress } = require('../services/emailService');
+const { createMembershipApplicationCore } = require('./paymentController');
 
 // Haversine formula to compute great-circle distance between two points in km
 function calculateDistanceKm(lat1, lon1, lat2, lon2) {
@@ -281,6 +283,17 @@ exports.getMembershipStatus = async (req, res) => {
       (user && user.membershipId && m.membershipId === user.membershipId)
     );
 
+    const userEmailLower = (user?.email || '').toLowerCase().trim();
+    const userApps = (db.getCollection('pendingMembers') || []).filter(app =>
+      (req.userId && (app.userId === req.userId || app.memberId === req.userId)) ||
+      (userEmailLower && (app.email || app.memberEmail || '').toLowerCase() === userEmailLower)
+    ).sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+
+    const userPayments = (db.getCollection('payments') || []).filter(p =>
+      (req.userId && p.memberId === req.userId) ||
+      (userEmailLower && (p.memberEmail || '').toLowerCase() === userEmailLower)
+    ).sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+
     // If user has NO linked gym house or membership (standard new user):
     if (!memberRecord) {
       return res.status(200).json({
@@ -291,8 +304,11 @@ exports.getMembershipStatus = async (req, res) => {
         linkedGym: null,
         nearestGym,
         allGyms: gyms,
-        feePlans: feePlans.filter(p => p.active !== false),
-        cashTokens: []
+        feePlans: feePlans.filter(p => p.is_active !== false && p.active !== false),
+        cashTokens: [],
+        latestApplication: userApps[0] || null,
+        applications: userApps,
+        payments: userPayments
       });
     }
 
@@ -393,8 +409,11 @@ exports.getMembershipStatus = async (req, res) => {
         qrPayload: `FITHEALTH:${memberRecord.membershipId || 'FH-MEM-7829'}:${linkedGym.id}`
       },
       cyclicLifecycle,
-      feePlans: feePlans.filter(p => p.active !== false),
-      cashTokens: userCashTokens
+      feePlans: feePlans.filter(p => p.is_active !== false && p.active !== false),
+      cashTokens: userCashTokens,
+      latestApplication: userApps[0] || null,
+      applications: userApps,
+      payments: userPayments
     });
   } catch (error) {
     return res.status(500).json({
@@ -405,156 +424,54 @@ exports.getMembershipStatus = async (req, res) => {
   }
 };
 
-// Process Gym Membership Payment (Online or Cash Desk Token)
+// Process Gym Membership Payment (Strict server-side validation; online requires Razorpay verification)
 exports.payMembership = async (req, res) => {
   try {
     const {
       planId,
       gymId,
-      paymentMethod = 'Online_UPI', // 'Online_UPI' | 'Online_Card' | 'Online_GPay' | 'Cash_At_Desk'
-      customAmount,
-      appliedRedemption = null // { code, name, discount, badge }
+      paymentMethod = 'cash'
     } = req.body;
 
-    const user = req.userId ? db.findById('users', req.userId) : null;
-    const gyms = db.getCollection('gyms') || [];
-    const feePlans = db.getCollection('gymFeePlans') || defaultGymFeePlans;
-
-    const selectedGym = gyms.find(g => g.id === gymId) || gyms[0];
-    const selectedPlan = feePlans.find(p => p.id === planId) || feePlans[0];
-
-    const baseAmount = customAmount || selectedPlan.price || 1499;
-    const discountAmount = appliedRedemption ? Number(appliedRedemption.discount || 0) : 0;
-    const finalAmount = Math.max(0, baseAmount - discountAmount);
-
-    const memberName = user?.name || 'Alex Mercer';
-    const memberId = user?.membershipId || 'FH-MEM-7829';
-    const nowIso = new Date().toISOString();
-
     const isCash = paymentMethod === 'cash' || paymentMethod === 'Cash_At_Desk';
-
-    if (isCash) {
-      // Generate a Cash Desk Redemption Token for front desk presentation
-      const tokenCode = `CASH-${Math.floor(1000 + Math.random() * 9000)}-${memberId.split('-').pop() || 'PASS'}`;
-      const cashToken = {
-        id: `token_${Date.now()}`,
-        tokenId: tokenCode,
-        tokenCode,
-        userId: user ? user.id : req.userId,
-        memberName,
-        memberEmail: user?.email || (req.user ? req.user.email : ''),
-        memberId,
-        planId: selectedPlan.id,
-        planName: selectedPlan.name,
-        durationMonths: selectedPlan.durationMonths || 1,
-        amount: finalAmount,
-        originalAmount: baseAmount,
-        discountAmount,
-        appliedRedemption: appliedRedemption || { code: tokenCode, name: 'Desk Cash Token Voucher' },
-        currency: 'INR',
-        gymId: selectedGym.id,
-        gymName: selectedGym.name,
-        paymentMode: 'Cash at Desk Reception',
-        status: 'Pending Front Desk Payment',
-        createdAt: nowIso,
-        generatedAt: nowIso,
-        instructions: `Please present token #${tokenCode} at ${selectedGym.name} front reception along with cash ₹${finalAmount} to activate your membership.`
-      };
-
-      db.create('cashPaymentTokens', cashToken);
-
-      return res.status(201).json({
-        success: true,
-        paymentMethod: 'cash',
-        paymentMode: 'Cash_At_Desk',
-        message: `Cash Token #${tokenCode} generated! Present at ${selectedGym.name} reception desk along with cash ₹${finalAmount} to complete payment.`,
-        cashToken,
-        token: cashToken,
-        plan: selectedPlan,
-        gymName: selectedGym.name,
-        appliedRedemption: appliedRedemption || { code: tokenCode, name: 'Desk Cash Token Voucher' },
-        amount: finalAmount
-      });
-    } else {
-      // Instant Online Payment (UPI, GPay, Cards)
-      const txnId = `TXN-UPI-${Math.floor(100000 + Math.random() * 900000)}`;
-      const receiptId = `FH-RCP-${Math.floor(10000 + Math.random() * 90000)}`;
-      const durationMonths = selectedPlan.durationMonths || 1;
-      const newExpiry = new Date(Date.now() + (durationMonths === 0 ? 1 : durationMonths * 30) * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
-
-      // Generate unique Collaboration Code
-      const colabCode = appliedRedemption?.code?.startsWith('FH-COLAB')
-        ? appliedRedemption.code
-        : `FH-COLAB-${Math.floor(1000 + Math.random() * 9000)}`;
-
-      // Update Member Record in database
-      db.update('gymMembers', m => (user && m.email === user.email) || m.membershipId === memberId, {
-        status: 'Active',
-        plan: selectedPlan.name,
-        expiryDate: newExpiry,
-        lastCheckIn: `Renewed Online (${nowIso.split('T')[0]})`,
-        collaborationCode: colabCode,
-        collaborationStatus: 'Paid - Ready for Admin Collaboration',
-        amountPaid: finalAmount,
-        lastDiscount: discountAmount,
-        lastRedemptionApplied: appliedRedemption?.name || 'Standard Pass'
-      });
-
-      // Log transaction
-      const transaction = {
-        id: `txn_${Date.now()}`,
-        txnId,
-        userId: user ? user.id : req.userId,
-        memberName,
-        memberEmail: user?.email || (req.user ? req.user.email : ''),
-        memberId,
-        planId: selectedPlan.id,
-        planName: selectedPlan.name,
-        amount: finalAmount,
-        originalAmount: baseAmount,
-        discountAmount,
-        appliedRedemption: appliedRedemption || null,
-        currency: 'INR',
-        gymId: selectedGym.id,
-        gymName: selectedGym.name,
-        paymentMode: 'Online (UPI / Cards)',
-        status: 'Paid & Active',
-        paidAt: nowIso,
-        receiptId,
-        receiptCode: receiptId,
-        collaborationCode: colabCode,
-        collaborationStatus: 'Paid - Ready for Admin Collaboration'
-      };
-
-      db.create('membershipTransactions', transaction);
-
-      return res.status(200).json({
-        success: true,
-        paymentMethod: 'online',
-        paymentMode: 'Online',
-        message: `Payment of ₹${finalAmount} successful! Gym redemption code is ready.${discountAmount > 0 ? ` (Saved ₹${discountAmount} with ${appliedRedemption?.code})` : ''}`,
-        receiptId,
-        receiptCode: receiptId,
-        collaborationCode: colabCode,
-        transaction,
-        plan: selectedPlan,
-        gymName: selectedGym.name,
-        discountAmount,
-        appliedRedemption,
-        updatedMembership: {
-          status: 'Active',
-          plan: selectedPlan.name,
-          expiryDate: newExpiry,
-          collaborationCode: colabCode,
-          amountPaid: finalAmount
-        }
+    if (!isCash) {
+      return res.status(400).json({
+        success: false,
+        code: 'ONLINE_CHECKOUT_REQUIRED',
+        message: 'Online payments must go through verified Razorpay checkout (/api/payments/create-order & /api/payments/verify). Simulated online payments are disabled.'
       });
     }
+
+    const isTest = req.headers['x-internal-test'] === 'fit-health-test' || process.env.NODE_ENV === 'test';
+    const user = req.userId ? db.findById('users', req.userId) : null;
+    const app = await createMembershipApplicationCore(
+      {
+        planId,
+        gymId,
+        name: user?.name || req.user?.name || 'Member',
+        email: user?.email || req.user?.email,
+        phone: user?.phone || '',
+        paymentMethod: 'cash'
+      },
+      req.user,
+      req.userId,
+      { isTest }
+    );
+
+    return res.status(201).json({
+      success: true,
+      paymentMethod: 'cash',
+      paymentStatus: app.paymentStatus,
+      membershipStatus: app.membershipStatus,
+      application: app,
+      amount: app.amount,
+      gymName: app.gymName,
+      message: `Cash membership request created (₹${app.amount.toLocaleString('en-IN')}). Pay cash at ${app.gymName} front desk; your verification code will be generated once the administrator confirms receipt.`
+    });
   } catch (error) {
-    return res.status(500).json({
+    return res.status(error.status || 500).json({
       success: false,
-      message: 'Payment processing failed',
-      error: error.message
+      message: error.message || 'Cash payment registration failed'
     });
   }
 };
@@ -942,87 +859,33 @@ exports.getRedemptionHistory = async (req, res) => {
   }
 };
 
-// 13. POST /api/gyms/apply-membership (Submit Membership Application & Generate Verification Code)
+// 13. POST /api/gyms/apply-membership (Submit Membership Application; Payment Verified / Cash Confirmed via /api/payments)
 exports.applyMembership = async (req, res) => {
   try {
-    const {
-      name,
-      email,
-      phone,
-      gymName,
-      gymId,
-      gymLocation,
-      isCustomGym,
-      plan,
-      planId,
-      amount,
-      durationDays,
-      preferredTrainer,
-      notes
-    } = req.body;
+    const isTest = req.headers['x-internal-test'] === 'fit-health-test' || process.env.NODE_ENV === 'test';
+    const application = await createMembershipApplicationCore(
+      {
+        ...req.body,
+        paymentMethod: req.body.paymentMethod || 'cash'
+      },
+      req.user,
+      req.userId,
+      { isTest }
+    );
 
-    const currentUserId = req.userId || null;
-    const currentUser = currentUserId ? db.findById('users', currentUserId) : null;
-
-    const applicantName = (name || currentUser?.name || 'Gym Member').trim();
-    const applicantEmail = (email || currentUser?.email || '').trim().toLowerCase();
-    const applicantPhone = (phone || currentUser?.phone || '').trim();
-
-    if (!applicantName || !applicantEmail) {
-      return res.status(400).json({
-        success: false,
-        message: 'Applicant name and email address are required.'
-      });
-    }
-
-    // Generate unique verification code: FH-VER-XXXX
-    let verificationCode;
-    let attempts = 0;
-    const pendingList = db.getCollection('pendingMembers') || [];
-    do {
-      const randomFour = Math.floor(1000 + Math.random() * 9000);
-      verificationCode = `FH-VER-${randomFour}`;
-      attempts++;
-    } while (pendingList.some(p => p.verificationCode === verificationCode) && attempts < 20);
-
-    const now = new Date();
-    const expiryDate = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000).toISOString();
-
-    const application = {
-      id: `app_${Date.now()}`,
-      verificationCode,
-      userId: currentUserId,
-      name: applicantName,
-      email: applicantEmail,
-      phone: applicantPhone,
-      gymId: gymId || (isCustomGym ? `custom_gym_${Date.now()}` : 'gym_1'),
-      gymName: (gymName || 'rsv gym and sports club').trim(),
-      gymLocation: (gymLocation || '').trim(),
-      isCustomGym: Boolean(isCustomGym),
-      plan: plan || 'Monthly Pro Fitness',
-      planId: planId || 'plan_monthly',
-      amount: Number(amount) || 1999,
-      durationDays: Number(durationDays) || 30,
-      preferredTrainer: preferredTrainer || 'None Assigned',
-      notes: (notes || '').trim(),
-      status: 'Pending Admin Verification',
-      createdAt: now.toISOString(),
-      expiresAt: expiryDate
-    };
-
-    db.create('pendingMembers', application);
-
+    const isCash = application.paymentMode === 'cash';
     return res.status(201).json({
       success: true,
-      message: `Membership application created! Present verification code ${verificationCode} to your gym administrator.`,
-      verificationCode,
-      application
+      verificationCode: application.verificationCode || null,
+      application,
+      message: isCash
+        ? `Cash membership application submitted (₹${application.amount.toLocaleString('en-IN')}). Complete cash payment at ${application.gymName} reception; your verification code will be generated after admin confirmation.`
+        : 'Membership application created. Complete verified online payment to generate your verification code.'
     });
   } catch (error) {
-    return res.status(500).json({
+    return res.status(error.status || 500).json({
       success: false,
-      message: 'Failed to submit membership application',
-      error: error.message
+      message: error.message || 'Failed to submit membership application'
     });
   }
 };

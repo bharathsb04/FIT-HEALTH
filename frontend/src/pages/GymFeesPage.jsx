@@ -4,6 +4,7 @@ import { api } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import { useFitness } from '../contexts/FitnessContext';
 import { Header } from '../components/Header';
+import { launchRazorpayMembershipCheckout } from '../services/razorpayCheckout';
 import {
   IndianRupee,
   CheckCircle2,
@@ -431,43 +432,53 @@ export const GymFeesPage = () => {
 
     try {
       setProcessingPayment(true);
-      const basePrice = selectedPlanForUpgrade.price + (selectedPlanForUpgrade.admission_fee || 0);
-      const discount = appliedRedemption ? Number(appliedRedemption.discount || 0) : 0;
-      const finalPaidAmount = Math.max(0, basePrice - discount);
+      const selectedGymName = feeData?.gymName || 'rsv gym and sports club';
 
-      const res = await api.payMembership({
+      if (paymentMode === 'cash') {
+        const res = await api.createMembershipPaymentApplication({
+          name: user?.name || 'Member',
+          email: user?.email,
+          phone: user?.phone || '',
+          gymId: selectedGymId,
+          gymName: selectedGymName,
+          planId: selectedPlanForUpgrade.id,
+          plan: selectedPlanForUpgrade.name,
+          paymentMethod: 'cash'
+        });
+
+        if (res && res.success) {
+          showToast(res.message || 'Cash membership request submitted! Pay at reception for admin confirmation.', 'info');
+          setShowUpgradeModal(false);
+          setAppliedRedemption(null);
+          await fetchGymsAndFees();
+        }
+        return;
+      }
+
+      const orderRes = await api.createOnlinePaymentOrder({
+        name: user?.name || 'Member',
+        email: user?.email,
+        phone: user?.phone || '',
         gymId: selectedGymId,
-        planName: selectedPlanForUpgrade.name,
+        gymName: selectedGymName,
         planId: selectedPlanForUpgrade.id,
-        amount: finalPaidAmount,
-        customAmount: finalPaidAmount,
-        appliedRedemption: appliedRedemption ? {
-          id: appliedRedemption.id,
-          code: appliedRedemption.code,
-          name: appliedRedemption.name,
-          discount: appliedRedemption.discount,
-          badge: appliedRedemption.badge
-        } : null,
-        paymentMethod: paymentMode === 'cash' ? 'Pay at Desk (Cash/Token)' : (paymentMode === 'card' ? 'Credit/Debit Card' : 'Instant UPI')
+        plan: selectedPlanForUpgrade.name
       });
 
-      if (res && res.success) {
-        try {
-          confetti({
-            particleCount: 120,
-            spread: 75,
-            origin: { y: 0.6 }
-          });
-        } catch (_) {}
+      const verifyRes = await launchRazorpayMembershipCheckout({
+        orderData: orderRes,
+        gymName: selectedGymName,
+        planName: selectedPlanForUpgrade.name
+      });
 
-        showToast(`🎉 Payment of ₹${finalPaidAmount.toLocaleString('en-IN')} successful! Redemption pass activated.`, 'success');
+      if (verifyRes && verifyRes.success) {
+        try {
+          confetti({ particleCount: 120, spread: 75, origin: { y: 0.6 } });
+        } catch (_) {}
+        showToast(`Payment verified! Verification code ${verifyRes.verificationCode} generated.`, 'success');
         setShowUpgradeModal(false);
         setAppliedRedemption(null);
         await fetchGymsAndFees();
-        // Automatically open the Redemption & Admin Collaboration pop-up
-        setShowRedemptionModal(true);
-      } else {
-        showToast(res.message || 'Payment could not be completed.', 'error');
       }
     } catch (err) {
       showToast(err.message || 'Payment processing failed.', 'error');
@@ -2483,9 +2494,9 @@ export const GymFeesPage = () => {
                 </label>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
                   {[
-                    { key: 'upi', label: 'Instant UPI', desc: 'GPay / PhonePe / QR' },
-                    { key: 'card', label: 'Debit/Credit', desc: 'Visa / MasterCard' },
-                    { key: 'cash', label: 'Desk Token', desc: 'Pay Cash at Reception' }
+                    { key: 'upi', label: 'Razorpay UPI / QR', desc: 'Verified Checkout' },
+                    { key: 'card', label: 'Razorpay Cards / NetBanking', desc: 'Visa / MC / Banks' },
+                    { key: 'cash', label: 'Cash Payment', desc: 'Confirm at Front Desk' }
                   ].map((mode) => (
                     <button
                       key={mode.key}
@@ -2521,7 +2532,7 @@ export const GymFeesPage = () => {
                   fontSize: '11px',
                   color: '#fbbf24'
                 }}>
-                  💡 A digital cash payment token will be generated. Present it at the gym front desk reception to collect cash and activate membership immediately.
+                  💡 Cash application will be created as <b>Pending Cash Payment</b>. Collect/confirm cash with the gym administrator to generate your verification code.
                 </div>
               )}
 

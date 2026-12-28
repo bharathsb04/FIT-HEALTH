@@ -25,6 +25,7 @@ const aiRoutes = require('./routes/aiRoutes');
 const adminRoutes = require('./routes/adminRoutes');
 const biometricsRoutes = require('./routes/biometricsRoutes');
 const healthRoutes = require('./routes/healthRoutes');
+const paymentRoutes = require('./routes/paymentRoutes');
 
 const app = express();
 app.set('trust proxy', 1); // Required on Vercel / reverse proxies for secure cookies & rate-limit IP
@@ -65,8 +66,15 @@ app.use(cors({
   maxAge: 86400 // Cache preflight for 24 hours
 }));
 
-// Body parsing
-app.use(express.json({ limit: '10mb' }));
+// Body parsing (capture rawBody for Razorpay webhook signature verification)
+app.use(express.json({
+  limit: '10mb',
+  verify: (req, res, buf) => {
+    if (buf && buf.length) {
+      req.rawBody = buf.toString('utf8');
+    }
+  }
+}));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
 // Health check endpoint
@@ -96,6 +104,7 @@ app.use('/api/ai', aiRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/biometrics', biometricsRoutes);
 app.use('/api/health', healthRoutes);
+app.use('/api/payments', paymentRoutes);
 
 // Serve Frontend Static Files (Same Unified Host & Port)
 const frontendDist = path.join(__dirname, '../frontend/dist');

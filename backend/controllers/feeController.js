@@ -1,5 +1,24 @@
 const db = require('../data/dbStorage');
 const { defaultGymFeePlans, defaultGymTerms } = require('../data/seedData');
+const { getFirestore } = require('../config/firebase');
+
+const syncFeePlanToFirestore = async (plan) => {
+  try {
+    const firestore = getFirestore();
+    if (firestore && plan?.id) {
+      await firestore.collection('gymFeePlans').doc(String(plan.id)).set(JSON.parse(JSON.stringify(plan)), { merge: true });
+    }
+  } catch (_) {}
+};
+
+const deleteFeePlanFromFirestore = async (planId) => {
+  try {
+    const firestore = getFirestore();
+    if (firestore && planId) {
+      await firestore.collection('gymFeePlans').doc(String(planId)).delete();
+    }
+  } catch (_) {}
+};
 
 // 1. GET /api/gyms/:id/fees (Public to logged-in users / members)
 exports.getGymFees = async (req, res) => {
@@ -157,38 +176,53 @@ exports.createFeePlan = async (req, res) => {
       admission_fee = 0,
       discount = '',
       tax_percent = 18,
+      description = '',
       features = [],
       is_active = true,
       is_popular = false,
-      badge = ''
+      badge = '',
+      tag = ''
     } = req.body;
 
-    if (!name || price === undefined) {
-      return res.status(400).json({ success: false, message: 'Plan Name and Price are required.' });
+    const cleanName = typeof name === 'string' ? name.trim() : '';
+    const numPrice = Number(price);
+    const numDuration = Number(duration_days);
+
+    if (!cleanName) {
+      return res.status(400).json({ success: false, message: 'Plan Name is required.' });
+    }
+    if (price === undefined || isNaN(numPrice) || numPrice < 0) {
+      return res.status(400).json({ success: false, message: 'Price must be 0 or more.' });
+    }
+    if (isNaN(numDuration) || numDuration < 1) {
+      return res.status(400).json({ success: false, message: 'Duration must be at least 1 day.' });
     }
 
     const allPlans = db.getCollection('gymFeePlans') || [];
     const gymPlans = allPlans.filter(p => p.gym_id === gym_id);
+    const resolvedBadge = (badge || tag || (is_popular ? 'Most Popular' : '')).trim();
 
     const newPlan = {
       id: `plan_${Date.now()}_${gym_id}`,
       gym_id,
-      name: name.trim(),
-      duration_days: Number(duration_days) || 30,
-      billingDuration: billingDuration || `${Math.round((Number(duration_days) || 30) / 30)} Month(s)`,
-      price: Number(price) || 0,
+      name: cleanName,
+      duration_days: numDuration,
+      billingDuration: billingDuration || `${numDuration} Day${numDuration === 1 ? '' : 's'}`,
+      price: numPrice,
       admission_fee: Number(admission_fee) || 0,
       discount: discount || '',
       tax_percent: Number(tax_percent) || 18,
+      description: typeof description === 'string' ? description.trim() : '',
       features: Array.isArray(features) ? features : (typeof features === 'string' ? features.split(',').map(s => s.trim()).filter(Boolean) : ['Full Gym Access']),
       is_active: Boolean(is_active),
-      is_popular: Boolean(is_popular),
-      badge: badge || (is_popular ? 'Most Popular' : ''),
+      is_popular: Boolean(is_popular) || resolvedBadge.toLowerCase() === 'most popular',
+      badge: resolvedBadge,
       sort_order: gymPlans.length + 1,
       updated_at: new Date().toISOString()
     };
 
     db.create('gymFeePlans', newPlan);
+    await syncFeePlanToFirestore(newPlan);
 
     return res.status(201).json({
       success: true,
@@ -215,25 +249,38 @@ exports.updateFeePlan = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Fee plan not found.' });
     }
 
+    if (updates.name !== undefined && (!updates.name || !String(updates.name).trim())) {
+      return res.status(400).json({ success: false, message: 'Plan Name cannot be empty.' });
+    }
+    if (updates.price !== undefined && (isNaN(Number(updates.price)) || Number(updates.price) < 0)) {
+      return res.status(400).json({ success: false, message: 'Price must be 0 or more.' });
+    }
+    if (updates.duration_days !== undefined && (isNaN(Number(updates.duration_days)) || Number(updates.duration_days) < 1)) {
+      return res.status(400).json({ success: false, message: 'Duration must be at least 1 day.' });
+    }
+
+    const resolvedBadge = updates.badge !== undefined ? updates.badge : updates.tag;
     const updatedData = {
-      ...(updates.name ? { name: updates.name.trim() } : {}),
-      ...(updates.duration_days !== undefined ? { duration_days: Number(updates.duration_days) } : {}),
+      ...(updates.name !== undefined ? { name: String(updates.name).trim() } : {}),
+      ...(updates.duration_days !== undefined ? { duration_days: Number(updates.duration_days), billingDuration: `${Number(updates.duration_days)} Day${Number(updates.duration_days) === 1 ? '' : 's'}` } : {}),
       ...(updates.billingDuration ? { billingDuration: updates.billingDuration } : {}),
       ...(updates.price !== undefined ? { price: Number(updates.price) } : {}),
       ...(updates.admission_fee !== undefined ? { admission_fee: Number(updates.admission_fee) } : {}),
       ...(updates.discount !== undefined ? { discount: updates.discount } : {}),
       ...(updates.tax_percent !== undefined ? { tax_percent: Number(updates.tax_percent) } : {}),
+      ...(updates.description !== undefined ? { description: String(updates.description).trim() } : {}),
       ...(updates.features !== undefined ? {
         features: Array.isArray(updates.features) ? updates.features : (typeof updates.features === 'string' ? updates.features.split(',').map(s => s.trim()).filter(Boolean) : [])
       } : {}),
       ...(updates.is_active !== undefined ? { is_active: Boolean(updates.is_active) } : {}),
       ...(updates.is_popular !== undefined ? { is_popular: Boolean(updates.is_popular) } : {}),
-      ...(updates.badge !== undefined ? { badge: updates.badge } : {}),
+      ...(resolvedBadge !== undefined ? { badge: String(resolvedBadge).trim() } : {}),
       ...(updates.sort_order !== undefined ? { sort_order: Number(updates.sort_order) } : {}),
       updated_at: new Date().toISOString()
     };
 
     const updated = db.update('gymFeePlans', p => p.id === id, updatedData);
+    await syncFeePlanToFirestore(updated);
 
     return res.status(200).json({
       success: true,
@@ -262,6 +309,7 @@ exports.deleteFeePlan = async (req, res) => {
 
     db.data.gymFeePlans = plans.filter(p => p.id !== id);
     db.save();
+    await deleteFeePlanFromFirestore(id);
 
     return res.status(200).json({
       success: true,

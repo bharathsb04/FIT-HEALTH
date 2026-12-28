@@ -44,6 +44,7 @@ async function handleResponse(res) {
     const errorMsg = data.message || `Request failed with status ${res.status}`;
     const err = new Error(errorMsg);
     err.status = res.status;
+    err.code = data.code || null;
     err.data = data;
     err.userNotFound = Boolean(data.userNotFound);
     throw err;
@@ -104,21 +105,21 @@ export const api = {
     return handleResponse(res);
   },
 
-  // Email & Mobile SMS OTP Endpoints
+  // Email OTP Endpoints
   sendOTP: async (identifier, purpose = 'registration', role = 'member') => {
     const res = await fetch(`${BASE_URL}/auth/send-otp`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(),
       body: JSON.stringify({ identifier, email: identifier, phone: identifier, purpose, role })
     });
     return handleResponse(res);
   },
 
-  verifyOTP: async (identifier, otp, purpose = 'registration') => {
+  verifyOTP: async (identifier, otp, purpose = 'registration', role = null) => {
     const res = await fetch(`${BASE_URL}/auth/verify-otp`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ identifier, email: identifier, phone: identifier, otp, purpose })
+      body: JSON.stringify({ identifier, email: identifier, phone: identifier, otp, purpose, ...(role ? { role } : {}) })
     });
     return handleResponse(res);
   },
@@ -126,17 +127,17 @@ export const api = {
   sendEmailOTP: async (email, purpose = 'registration', role = 'member') => {
     const res = await fetch(`${BASE_URL}/auth/send-email-otp`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(),
       body: JSON.stringify({ email, purpose, role })
     });
     return handleResponse(res);
   },
 
-  verifyEmailOTP: async (email, otp, purpose = 'registration') => {
+  verifyEmailOTP: async (email, otp, purpose = 'registration', role = null) => {
     const res = await fetch(`${BASE_URL}/auth/verify-email-otp`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, otp, purpose })
+      body: JSON.stringify({ email, otp, purpose, ...(role ? { role } : {}) })
     });
     return handleResponse(res);
   },
@@ -162,7 +163,7 @@ export const api = {
   resendOTP: async (email, purpose = 'registration', role = 'member') => {
     const res = await fetch(`${BASE_URL}/auth/resend-otp`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(),
       body: JSON.stringify({ email, purpose, role })
     });
     return handleResponse(res);
@@ -186,11 +187,11 @@ export const api = {
     return handleResponse(res);
   },
 
-  resetPassword: async (email, newPassword, code, role) => {
+  resetPassword: async (email, newPassword, code, role, confirmPassword) => {
     const res = await fetch(`${BASE_URL}/auth/reset-password`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, newPassword, code, role })
+      body: JSON.stringify({ email, newPassword, ...(confirmPassword !== undefined ? { confirmPassword } : {}), code, role })
     });
     return handleResponse(res);
   },
@@ -751,6 +752,75 @@ export const api = {
     return handleResponse(res);
   },
 
+  // Payment Gateway & Verification APIs
+  getPaymentGatewayConfig: async () => {
+    const res = await fetch(`${BASE_URL}/payments/gateway-config`, {
+      headers: getAuthHeaders()
+    });
+    return handleResponse(res);
+  },
+
+  createMembershipPaymentApplication: async (payload) => {
+    const res = await fetch(`${BASE_URL}/payments/applications`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload)
+    });
+    return handleResponse(res);
+  },
+
+  createOnlinePaymentOrder: async (payload) => {
+    const res = await fetch(`${BASE_URL}/payments/create-order`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload)
+    });
+    return handleResponse(res);
+  },
+
+  verifyOnlinePayment: async (payload) => {
+    const res = await fetch(`${BASE_URL}/payments/verify`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload)
+    });
+    return handleResponse(res);
+  },
+
+  markPaymentFailedOrCancelled: async (payload) => {
+    const res = await fetch(`${BASE_URL}/payments/fail-or-cancel`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload)
+    });
+    return handleResponse(res);
+  },
+
+  getMyPayments: async () => {
+    const res = await fetch(`${BASE_URL}/payments/my`, {
+      headers: getAuthHeaders()
+    });
+    return handleResponse(res);
+  },
+
+  confirmAdminCashPayment: async (applicationId, note = '') => {
+    const res = await fetch(`${BASE_URL}/admin/payments/confirm-cash`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ applicationId, note })
+    });
+    return handleResponse(res);
+  },
+
+  rejectMembershipApplication: async (applicationId, reason = '') => {
+    const res = await fetch(`${BASE_URL}/admin/reject-member-application`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ applicationId, reason })
+    });
+    return handleResponse(res);
+  },
+
   verifyMemberCode: async (payload) => {
     const res = await fetch(`${BASE_URL}/admin/verify-member-code`, {
       method: 'POST',
@@ -1029,6 +1099,31 @@ export const api = {
 
   deleteAdminNote: async (id) => {
     const res = await fetch(`${BASE_URL}/admin/notes/${id}`, {
+      method: 'DELETE',
+      headers: getAuthHeaders()
+    });
+    return handleResponse(res);
+  },
+
+  // Authorized Admin Emails Management (Admin Only)
+  getAuthorizedAdmins: async () => {
+    const res = await fetch(`${BASE_URL}/admin/authorized-admins`, {
+      headers: getAuthHeaders()
+    });
+    return handleResponse(res);
+  },
+
+  authorizeAdminEmail: async (email, note = '') => {
+    const res = await fetch(`${BASE_URL}/admin/authorized-admins`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ email, note })
+    });
+    return handleResponse(res);
+  },
+
+  revokeAuthorizedAdminEmail: async (email) => {
+    const res = await fetch(`${BASE_URL}/admin/authorized-admins/${encodeURIComponent(email)}`, {
       method: 'DELETE',
       headers: getAuthHeaders()
     });

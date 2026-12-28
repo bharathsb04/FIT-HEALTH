@@ -7,7 +7,7 @@ import { OtpPinInput } from '../components/OtpPinInput';
 import { PasswordToggleButton } from '../components/PasswordToggleButton';
 
 export const OnboardingPage = ({ onSwitchToLogin, onSwitchToAdminLogin, onBackToLanding }) => {
-  const { register, loginWithOTP, login } = useAuth();
+  const { register, registerAdmin, loginWithOTP, login } = useAuth();
   const { showToast } = useFitness();
   const [step, setStep] = useState(1);
   const [loading, setLoading] = useState(false);
@@ -91,18 +91,14 @@ export const OnboardingPage = ({ onSwitchToLogin, onSwitchToAdminLogin, onBackTo
     try {
       const res = await api.sendOTP(formData.email, 'registration', formData.role);
       setShowOtpModal(true);
-      setOtpCode(''); // Clean input, user enters code from their email
-      setResendCountdown(30);
-      if (res?.accountExists) {
-        setExistingAccountDetected(true);
-        setDetectedRole(res.role || 'member');
-      }
-      showToast(res?.message || `Verification code sent to ${formData.email}`, 'info');
+      setOtpCode('');
+      setResendCountdown(res?.cooldownSeconds || 60);
+      showToast(res?.message || `Verification code sent to ${formData.email}`, 'success');
     } catch (err) {
-      console.warn('OTP send warning:', err.message);
-      setError(err.message || 'Failed to dispatch verification code. Please check your email and connection.');
-      showToast(err.message || 'Failed to dispatch verification code.', 'error');
-      setShowOtpModal(true);
+      console.warn('OTP send error:', err.message);
+      setShowOtpModal(false);
+      setError(err.message || 'Failed to dispatch verification code. Please check your email and try again.');
+      showToast(err.message || 'Email delivery failed.', 'error');
     } finally {
       setLoading(false);
     }
@@ -117,11 +113,15 @@ export const OnboardingPage = ({ onSwitchToLogin, onSwitchToAdminLogin, onBackTo
     setError('');
 
     try {
-      await api.verifyOTP(formData.email, otpCode.trim(), 'registration');
-      const regRes = await register({
+      await api.verifyOTP(formData.email, otpCode.trim(), 'registration', formData.role);
+      const regPayload = {
         ...formData,
+        emailOtp: otpCode.trim(),
         age: formData.age ? Number(formData.age) : 24,
-      });
+      };
+      const regRes = formData.role === 'admin'
+        ? await registerAdmin({ ...regPayload, mobileNumber: regPayload.mobileNumber || '+919876543210' })
+        : await register(regPayload);
 
       if (regRes?.isExistingUser) {
         showToast(`Welcome back, ${regRes.user?.name || 'Athlete'}! Email verified and logged in.`, 'success');
@@ -129,10 +129,9 @@ export const OnboardingPage = ({ onSwitchToLogin, onSwitchToAdminLogin, onBackTo
         showToast('Email verified & profile configured! Welcome to Fit Health.', 'success');
       }
     } catch (err) {
-      // If error message indicates account already exists, auto-login with the verified OTP!
       if (err.message && (err.message.includes('already exists') || err.message.includes('Please log in'))) {
         try {
-          await loginWithOTP(formData.email, otpCode.trim());
+          await loginWithOTP(formData.email, otpCode.trim(), formData.role);
           showToast(`Welcome back! Successfully logged in with verification code.`, 'success');
           return;
         } catch (loginErr) {
@@ -151,9 +150,9 @@ export const OnboardingPage = ({ onSwitchToLogin, onSwitchToAdminLogin, onBackTo
     setOtpResending(true);
     setError('');
     try {
-      await api.resendOTP(formData.email, 'registration', formData.role);
-      setOtpCode(''); // Keep clean for user entry from email
-      setResendCountdown(30);
+      const res = await api.resendOTP(formData.email, 'registration', formData.role);
+      setOtpCode('');
+      setResendCountdown(res?.cooldownSeconds || 60);
       showToast(`Fresh verification code dispatched to ${formData.email}`, 'success');
     } catch (err) {
       setError(err.message || 'Failed to resend OTP. Please wait before retrying.');

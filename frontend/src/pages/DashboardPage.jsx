@@ -7,6 +7,7 @@ import { Header } from '../components/Header';
 import { MacroRing } from '../components/MacroRing';
 import { LiveStreetGymMap } from '../components/LiveStreetGymMap';
 import { WorkoutVideoDemonstrator } from '../components/WorkoutVideoDemonstrator';
+import { launchRazorpayMembershipCheckout } from '../services/razorpayCheckout';
 import {
   Flame,
   Droplet,
@@ -84,22 +85,22 @@ export const DashboardPage = () => {
   // Gym Membership Payment / Renewal Modal State
   const [showPayModal, setShowPayModal] = useState(false);
   const [selectedPlanId, setSelectedPlanId] = useState('plan_monthly');
-  const [paymentMethod, setPaymentMethod] = useState('online'); // 'online' | 'cash'
-  const [onlineProvider, setOnlineProvider] = useState('upi_gpay'); // 'upi_gpay' | 'upi_phonepe' | 'upi_paytm' | 'card'
-  const [upiIdInput, setUpiIdInput] = useState('alex@okaxis');
+  const [paymentMethod, setPaymentMethod] = useState('cash'); // 'online' | 'cash'
+  const [gatewayConfig, setGatewayConfig] = useState({ configured: false, gateway: 'razorpay', message: '' });
   const [processingPayment, setProcessingPayment] = useState(false);
   const [paymentResult, setPaymentResult] = useState(null);
 
   const fetchDashboardData = async () => {
     try {
-      const [nutRes, vitRes, hydRes, workRes, recRes, gymsRes, memRes] = await Promise.all([
+      const [nutRes, vitRes, hydRes, workRes, recRes, gymsRes, memRes, gwRes] = await Promise.all([
         api.getNutrition(),
         api.getVitals(),
         api.getHydration(),
         api.getWorkouts(),
         api.getRecovery(),
         api.getNearbyGyms(28.6139, 77.2090, 25),
-        api.getMembershipStatus()
+        api.getMembershipStatus(),
+        api.getPaymentGatewayConfig().catch(() => null)
       ]);
 
       if (nutRes.success) setNutrition(nutRes);
@@ -109,6 +110,7 @@ export const DashboardPage = () => {
       if (recRes.success) setRecovery(recRes);
       if (gymsRes && gymsRes.success) setNearbyGyms(gymsRes.gyms || []);
       if (memRes && memRes.success) setMembershipStatus(memRes);
+      if (gwRes && gwRes.success) setGatewayConfig(gwRes);
     } catch (err) {
       console.warn('Dashboard fetch warning:', err.message);
     } finally {
@@ -139,20 +141,44 @@ export const DashboardPage = () => {
     e.preventDefault();
     setProcessingPayment(true);
     try {
-      const payload = {
-        planId: selectedPlanId,
-        paymentMethod,
-        paymentDetails: paymentMethod === 'online' ? { provider: onlineProvider, upiId: upiIdInput } : {}
-      };
-      const res = await api.payMembership(payload);
-      if (res.success) {
-        setPaymentResult(res);
-        showToast(
-          paymentMethod === 'online' 
-            ? '🎉 Payment received! Membership renewed instantly.' 
-            : '🎟️ Cash Desk Voucher generated! Show this token at reception.',
-          'success'
-        );
+      const targetGymId = linkedGym?.id || 'gym_1';
+      const targetGymName = linkedGym?.name || 'rsv gym and sports club';
+
+      if (paymentMethod === 'cash') {
+        const res = await api.createMembershipPaymentApplication({
+          name: user?.name || 'Member',
+          email: user?.email,
+          phone: user?.phone || '',
+          gymId: targetGymId,
+          gymName: targetGymName,
+          planId: selectedPlanId,
+          paymentMethod: 'cash'
+        });
+        if (res.success) {
+          setPaymentResult({ ...res, paymentMethod: 'cash', gymName: targetGymName });
+          showToast(res.message || 'Cash membership request submitted! Pay at front desk for admin confirmation.', 'info');
+          fetchDashboardData();
+        }
+        return;
+      }
+
+      // Real Razorpay Checkout + Server-Side Verification
+      const orderRes = await api.createOnlinePaymentOrder({
+        name: user?.name || 'Member',
+        email: user?.email,
+        phone: user?.phone || '',
+        gymId: targetGymId,
+        gymName: targetGymName,
+        planId: selectedPlanId
+      });
+      const verifyRes = await launchRazorpayMembershipCheckout({
+        orderData: orderRes,
+        gymName: targetGymName,
+        planName: currentPlanDetails?.name || 'Gym Plan'
+      });
+      if (verifyRes && verifyRes.success) {
+        setPaymentResult({ ...verifyRes, paymentMethod: 'online', gymName: targetGymName });
+        showToast(`Payment verified! Code ${verifyRes.verificationCode} generated.`, 'success');
         fetchDashboardData();
       }
     } catch (err) {
@@ -171,17 +197,18 @@ export const DashboardPage = () => {
   const goal = user?.primaryGoal || user?.goal || user?.fitnessGoal || 'Bulking';
   const goalClass = goal.toLowerCase().replace(/\s+/g, '-');
   const membership = membershipStatus?.membership;
+  const latestApp = membershipStatus?.latestApplication || null;
   const hasEnrolledMembership = Boolean(membership && membershipStatus?.hasMembership !== false);
   const nearestGym = membershipStatus?.nearestGym || nearbyGyms[0] || null;
   const linkedGym = hasEnrolledMembership ? membershipStatus?.linkedGym : nearestGym;
   const availablePlans = (membershipStatus?.feePlans || []).filter(
-    p => p.id !== 'plan_day_pass' && !p.name?.toLowerCase().includes('day pass')
+    p => p.id !== 'plan_day_pass' && p.is_active !== false && !p.name?.toLowerCase().includes('day pass')
   );
   const currentPlanDetails = availablePlans.find(p => p.id === selectedPlanId) || availablePlans[0] || {
     id: 'plan_monthly',
-    name: 'Monthly Pro Access',
-    price: 1499,
-    billingDuration: '1 Month'
+    name: 'Monthly Pro Fitness',
+    price: 500,
+    billingDuration: '30 Days'
   };
 
   return (
@@ -474,6 +501,127 @@ export const DashboardPage = () => {
             );
           })}
         </div>
+
+        {/* MEMBER DIGITAL GYM PASS & MEMBERSHIP STATUS CARD */}
+        {(hasEnrolledMembership || latestApp) ? (
+          <div className="card" style={{
+            padding: '18px 20px',
+            borderRadius: '16px',
+            border: hasEnrolledMembership
+              ? '1.5px solid rgba(16, 185, 129, 0.45)'
+              : latestApp?.paymentStatus === 'Paid'
+                ? '1.5px solid rgba(6, 182, 212, 0.45)'
+                : '1.5px solid rgba(245, 158, 11, 0.4)',
+            background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.08) 0%, rgba(15, 23, 42, 0.96) 100%)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '16px'
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+              <div style={{
+                width: '48px',
+                height: '48px',
+                borderRadius: '12px',
+                background: hasEnrolledMembership ? 'rgba(16, 185, 129, 0.16)' : 'rgba(6, 182, 212, 0.15)',
+                color: hasEnrolledMembership ? 'var(--primary)' : 'var(--cyan)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0
+              }}>
+                <QrCode size={24} />
+              </div>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: '11px', fontWeight: 800, color: 'var(--primary)', letterSpacing: '0.6px', textTransform: 'uppercase' }}>
+                    Digital Gym Pass
+                  </span>
+                  <span className={`badge ${hasEnrolledMembership ? 'badge-success' : latestApp?.paymentStatus === 'Paid' ? 'badge-primary' : 'badge-warning'}`} style={{ fontSize: '10px' }}>
+                    {hasEnrolledMembership
+                      ? `ACTIVE • ${membership.membershipId}`
+                      : latestApp?.paymentStatus === 'Paid'
+                        ? 'PAID • PENDING ADMIN ACTIVATION'
+                        : (latestApp?.paymentStatus || 'PENDING')}
+                  </span>
+                </div>
+                <h4 style={{ fontSize: '16px', fontWeight: 800, margin: '4px 0 2px', color: 'var(--text-primary)' }}>
+                  {hasEnrolledMembership
+                    ? `${membership.plan || membershipStatus.currentPlan} • ${linkedGym?.name || membership.gymName || 'Partner Gym'}`
+                    : `${latestApp?.planName || latestApp?.plan} • ${latestApp?.gymName}`}
+                </h4>
+                <div style={{ fontSize: '12px', color: 'var(--text-secondary)', display: 'flex', flexWrap: 'wrap', gap: '12px' }}>
+                  {hasEnrolledMembership ? (
+                    <>
+                      <span>Expires: <b style={{ color: '#22c55e' }}>{membership.expiryDate || membershipStatus.expiryDate}</b> ({membership.daysRemaining}d left)</span>
+                      <span>Check-in PIN: <b style={{ color: 'var(--cyan)', fontFamily: 'monospace' }}>#{membership.checkInPin || '7829'}</b></span>
+                      {membership.gatewayTransactionId && (
+                        <span>Txn: <code style={{ color: 'var(--cyan)' }}>{membership.gatewayTransactionId}</code></span>
+                      )}
+                    </>
+                  ) : latestApp?.verificationCode ? (
+                    <span>
+                      Verification Code: <strong style={{ color: '#22c55e', fontFamily: 'monospace', letterSpacing: '1px' }}>{latestApp.verificationCode}</strong>
+                      {latestApp.gatewayTransactionId ? ` • Txn: ${latestApp.gatewayTransactionId}` : ''}
+                    </span>
+                  ) : (
+                    <span>
+                      {latestApp?.paymentStatus === 'Pending Cash Payment'
+                        ? `Pay ₹${Number(latestApp?.amount || 0).toLocaleString('en-IN')} cash at ${latestApp?.gymName} front desk for admin confirmation.`
+                        : `Fee: ₹${Number(latestApp?.amount || 0).toLocaleString('en-IN')} (${latestApp?.paymentStatus || 'Incomplete'})`}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              {!hasEnrolledMembership && latestApp?.verificationCode && (
+                <button
+                  type="button"
+                  onClick={() => handleCopyText(latestApp.verificationCode, 'Verification Code')}
+                  className="btn btn-sm btn-secondary"
+                  style={{ fontSize: '11px', gap: '5px' }}
+                >
+                  <Copy size={13} /> Copy Code
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setActiveTab('add-member')}
+                className="btn btn-sm btn-outline"
+                style={{ fontSize: '11px', gap: '5px' }}
+              >
+                <QrCode size={13} /> {hasEnrolledMembership ? 'View Pass & Plans' : 'Complete / View Pass'}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="card" style={{
+            padding: '14px 18px',
+            borderRadius: '14px',
+            border: '1px dashed rgba(34, 197, 94, 0.35)',
+            background: 'rgba(34, 197, 94, 0.04)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '10px'
+          }}>
+            <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+              <strong style={{ color: 'var(--primary)' }}>No Active Gym Pass Yet:</strong> Select a membership plan and complete Cash or Razorpay payment to get your Digital Gym Pass.
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab('add-member')}
+              className="btn btn-sm btn-primary"
+              style={{ fontSize: '11px', fontWeight: 800 }}
+            >
+              View Gym Fee Structure →
+            </button>
+          </div>
+        )}
 
         {/* Responsive Laptop 2-Column Section */}
         <div className="laptop-2-cols">
@@ -1132,96 +1280,86 @@ export const DashboardPage = () => {
                   )}
                 </div>
 
-                <div>
-                  <h4 style={{ fontSize: '18px', fontWeight: 800 }}>
-                    {paymentResult.paymentMethod === 'online' ? 'Payment Successful!' : 'Cash Desk Voucher Issued!'}
-                  </h4>
-                  <p style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '4px' }}>
-                    {paymentResult.message}
-                  </p>
-                </div>
+                    <div>
+                      <h4 style={{ fontSize: '18px', fontWeight: 800 }}>
+                        {paymentResult.paymentMethod === 'online' ? 'Payment Verified!' : 'Cash Application Submitted!'}
+                      </h4>
+                      <p style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '4px' }}>
+                        {paymentResult.message}
+                      </p>
+                    </div>
 
-                {/* Voucher / Receipt Card */}
-                <div style={{
-                  background: 'var(--bg-surface)',
-                  border: '1px solid var(--border-color)',
-                  borderRadius: '12px',
-                  padding: '16px',
-                  textAlign: 'left',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '10px'
-                }}>
-                  <div className="flex-between">
-                    <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Gym Center</span>
-                    <span style={{ fontSize: '12px', fontWeight: 700 }}>{paymentResult.gymName || linkedGym?.name}</span>
-                  </div>
-
-                  <div className="flex-between">
-                    <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Selected Plan</span>
-                    <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--primary)' }}>
-                      {paymentResult.plan?.name || currentPlanDetails.name} ({paymentResult.plan?.billingDuration || currentPlanDetails.billingDuration})
-                    </span>
-                  </div>
-
-                  <div className="flex-between">
-                    <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Amount</span>
-                    <span style={{ fontSize: '15px', fontWeight: 900, color: 'var(--text-primary)' }}>
-                      ₹{(paymentResult.plan?.price || currentPlanDetails.price).toLocaleString('en-IN')}
-                    </span>
-                  </div>
-
-                  <div className="flex-between">
-                    <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Payment Mode</span>
-                    <span className="badge" style={{
-                      fontSize: '10px',
-                      background: paymentResult.paymentMethod === 'online' ? 'rgba(16, 185, 129, 0.15)' : 'rgba(245, 158, 11, 0.15)',
-                      color: paymentResult.paymentMethod === 'online' ? 'var(--primary)' : 'var(--amber)'
-                    }}>
-                      {paymentResult.paymentMethod === 'online' ? 'ONLINE (UPI / CARD)' : 'CASH AT FRONT DESK'}
-                    </span>
-                  </div>
-
-                  {paymentResult.paymentMethod === 'cash' ? (
                     <div style={{
-                      marginTop: '8px',
-                      padding: '12px',
-                      background: 'rgba(245, 158, 11, 0.12)',
-                      border: '1px dashed var(--amber)',
-                      borderRadius: '8px',
+                      background: 'var(--bg-surface)',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: '12px',
+                      padding: '16px',
+                      textAlign: 'left',
                       display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between'
+                      flexDirection: 'column',
+                      gap: '10px'
                     }}>
-                      <div>
-                        <span style={{ fontSize: '11px', color: 'var(--amber)', fontWeight: 700, display: 'block' }}>
-                          DESK REDEMPTION TOKEN
-                        </span>
-                        <code style={{ fontSize: '16px', fontWeight: 900, color: '#fbbf24' }}>
-                          {paymentResult.cashToken?.tokenId || 'CASH-PASS-8392'}
-                        </code>
-                        <span style={{ fontSize: '10px', color: 'var(--text-muted)', display: 'block', marginTop: '2px' }}>
-                          Hand ₹{(paymentResult.plan?.price || currentPlanDetails.price).toLocaleString('en-IN')} cash at front desk
+                      <div className="flex-between">
+                        <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Gym Center</span>
+                        <span style={{ fontSize: '12px', fontWeight: 700 }}>{paymentResult.gymName || linkedGym?.name}</span>
+                      </div>
+                      <div className="flex-between">
+                        <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Selected Plan</span>
+                        <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--primary)' }}>
+                          {paymentResult.application?.planName || currentPlanDetails.name}
                         </span>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleCopyText(paymentResult.cashToken?.tokenId || '', 'Desk Token')}
-                        className="btn btn-sm btn-secondary"
-                        style={{ fontSize: '11px', height: '32px' }}
-                      >
-                        <Copy size={12} /> Copy
-                      </button>
+                      <div className="flex-between">
+                        <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Amount</span>
+                        <span style={{ fontSize: '15px', fontWeight: 900, color: 'var(--text-primary)' }}>
+                          ₹{Number(paymentResult.application?.amount || currentPlanDetails.price).toLocaleString('en-IN')}
+                        </span>
+                      </div>
+                      <div className="flex-between">
+                        <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Payment Status</span>
+                        <span className="badge" style={{
+                          fontSize: '10px',
+                          background: paymentResult.paymentMethod === 'online' ? 'rgba(16, 185, 129, 0.15)' : 'rgba(245, 158, 11, 0.15)',
+                          color: paymentResult.paymentMethod === 'online' ? 'var(--primary)' : 'var(--amber)'
+                        }}>
+                          {paymentResult.application?.paymentStatus || (paymentResult.paymentMethod === 'online' ? 'Paid' : 'Pending Cash Payment')}
+                        </span>
+                      </div>
+
+                      {paymentResult.verificationCode ? (
+                        <div style={{
+                          marginTop: '8px',
+                          padding: '12px',
+                          background: 'rgba(16, 185, 129, 0.12)',
+                          border: '1px dashed var(--primary)',
+                          borderRadius: '8px',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between'
+                        }}>
+                          <div>
+                            <span style={{ fontSize: '11px', color: 'var(--primary)', fontWeight: 700, display: 'block' }}>
+                              MEMBERSHIP VERIFICATION CODE
+                            </span>
+                            <code style={{ fontSize: '16px', fontWeight: 900, color: '#22c55e' }}>
+                              {paymentResult.verificationCode}
+                            </code>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyText(paymentResult.verificationCode, 'Verification Code')}
+                            className="btn btn-sm btn-secondary"
+                            style={{ fontSize: '11px', height: '32px' }}
+                          >
+                            <Copy size={12} /> Copy
+                          </button>
+                        </div>
+                      ) : (
+                        <div style={{ fontSize: '11px', color: 'var(--amber)', marginTop: '4px' }}>
+                          Pay cash at reception; Admin confirmation generates your verification code.
+                        </div>
+                      )}
                     </div>
-                  ) : (
-                    <div className="flex-between" style={{ marginTop: '4px', paddingTop: '8px', borderTop: '1px solid var(--border-color)' }}>
-                      <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Transaction Reference</span>
-                      <code style={{ fontSize: '12px', color: 'var(--cyan)', fontWeight: 700 }}>
-                        {paymentResult.receiptId || 'FH-TXN-9281'}
-                      </code>
-                    </div>
-                  )}
-                </div>
 
                 <button
                   type="button"
@@ -1360,59 +1498,15 @@ export const DashboardPage = () => {
                   {paymentMethod === 'online' ? (
                     <div style={{
                       padding: '12px 14px',
-                      background: 'rgba(16, 185, 129, 0.06)',
+                      background: gatewayConfig.configured ? 'rgba(16, 185, 129, 0.06)' : 'rgba(245, 158, 11, 0.08)',
                       borderRadius: '10px',
-                      border: '1px solid rgba(16, 185, 129, 0.2)',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '10px'
+                      border: `1px solid ${gatewayConfig.configured ? 'rgba(16, 185, 129, 0.2)' : 'rgba(245, 158, 11, 0.3)'}`,
+                      fontSize: '11px',
+                      color: gatewayConfig.configured ? 'var(--text-secondary)' : 'var(--amber)'
                     }}>
-                      <div style={{ display: 'flex', gap: '6px' }}>
-                        {[
-                          { id: 'upi_gpay', label: 'Google Pay' },
-                          { id: 'upi_phonepe', label: 'PhonePe' },
-                          { id: 'upi_paytm', label: 'Paytm UPI' },
-                          { id: 'card', label: 'Card' }
-                        ].map((opt) => (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => setOnlineProvider(opt.id)}
-                            className="chip"
-                            style={{
-                              fontSize: '11px',
-                              background: onlineProvider === opt.id ? 'var(--primary)' : 'var(--bg-surface)',
-                              color: onlineProvider === opt.id ? '#0b0f19' : 'var(--text-secondary)',
-                              borderColor: onlineProvider === opt.id ? 'var(--primary)' : 'var(--border-color)',
-                              fontWeight: 700
-                            }}
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
-                      </div>
-
-                      {onlineProvider === 'card' ? (
-                        <input
-                          type="text"
-                          className="form-input"
-                          placeholder="Card Number (e.g. 4532 •••• •••• 8921)"
-                          defaultValue="4532 8921 0932 7712"
-                          style={{ height: '38px', fontSize: '12px' }}
-                        />
-                      ) : (
-                        <input
-                          type="text"
-                          className="form-input"
-                          placeholder="Enter UPI ID (e.g. yourname@oksbi)"
-                          value={upiIdInput}
-                          onChange={(e) => setUpiIdInput(e.target.value)}
-                          style={{ height: '38px', fontSize: '12px' }}
-                        />
-                      )}
-                      <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
-                        ⚡ Instant membership activation upon authorization.
-                      </span>
+                      {gatewayConfig.configured
+                        ? 'Official Razorpay Checkout supports UPI, Debit/Credit Card, Net Banking & Wallets. Verified server-side before generating your code.'
+                        : (gatewayConfig.message || 'Razorpay keys are not configured on backend/.env. Select Cash Payment or configure Razorpay keys.')}
                     </div>
                   ) : (
                     <div style={{
@@ -1427,9 +1521,9 @@ export const DashboardPage = () => {
                         How Front Desk Cash Payment Works:
                       </p>
                       <ol style={{ paddingLeft: '16px', margin: 0, display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '11px' }}>
-                        <li>Click below to generate your <b>Cash Verification Voucher</b>.</li>
-                        <li>Show the voucher token to the gym admin/receptionist.</li>
-                        <li>Hand over <b>₹{currentPlanDetails.price?.toLocaleString('en-IN')}</b> cash. The admin will verify and activate your pass instantly.</li>
+                        <li>Submit your application with <b>Pending Cash Payment</b> status.</li>
+                        <li>Hand <b>₹{currentPlanDetails.price?.toLocaleString('en-IN')}</b> cash to the gym admin/receptionist.</li>
+                        <li>Once the admin confirms receipt of cash, your unique verification code is generated for membership activation.</li>
                       </ol>
                     </div>
                   )}
@@ -1454,13 +1548,13 @@ export const DashboardPage = () => {
                     type="submit"
                     className="btn btn-primary"
                     style={{ height: '42px', padding: '0 24px', fontSize: '13px', fontWeight: 800 }}
-                    disabled={processingPayment}
+                    disabled={processingPayment || (paymentMethod === 'online' && !gatewayConfig.configured)}
                   >
                     {processingPayment
                       ? 'Processing...'
                       : paymentMethod === 'online'
-                      ? `Pay ₹${currentPlanDetails.price?.toLocaleString('en-IN')} Online`
-                      : `Generate Cash Token (₹${currentPlanDetails.price?.toLocaleString('en-IN')})`}
+                      ? `Pay ₹${currentPlanDetails.price?.toLocaleString('en-IN')} via Razorpay`
+                      : `Submit Cash Request (₹${currentPlanDetails.price?.toLocaleString('en-IN')})`}
                   </button>
                 </div>
               </form>

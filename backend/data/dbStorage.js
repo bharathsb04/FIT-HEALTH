@@ -47,7 +47,11 @@ class JSONDatabase {
       biometrics: [],
       biometricsConsent: [],
       providerConnections: [],
-      otps: []
+      otps: [],
+      authorizedAdmins: [],
+      pendingMembers: [],
+      payments: [],
+      processedWebhookEvents: []
     };
     this.init();
   }
@@ -91,6 +95,10 @@ class JSONDatabase {
     if (!this.data.biometricsConsent) this.data.biometricsConsent = [];
     if (!this.data.providerConnections) this.data.providerConnections = [];
     if (!this.data.otps) this.data.otps = [];
+    if (!this.data.authorizedAdmins) this.data.authorizedAdmins = [];
+    if (!this.data.pendingMembers) this.data.pendingMembers = [];
+    if (!this.data.payments) this.data.payments = [];
+    if (!this.data.processedWebhookEvents) this.data.processedWebhookEvents = [];
 
     // Always keep gyms collection initialized if empty, but preserve customizations
     if (!this.data.gyms || this.data.gyms.length === 0) {

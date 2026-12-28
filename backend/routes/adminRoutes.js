@@ -20,8 +20,13 @@ router.post('/confirm-cash-token', adminController.confirmCashToken);
 router.put('/customize-gym', adminController.customizeGymDetails);
 router.post('/verify-redemption-code', adminController.verifyRedemptionCode);
 router.post('/verify-member-code', adminController.verifyMemberCode);
+router.post('/payments/confirm-cash', adminController.confirmCashPayment);
+router.post('/reject-member-application', adminController.rejectMembershipApplication);
 router.get('/pending-members', adminController.getPendingMembers);
 router.get('/collaboration-code', adminController.getAdminCollaborationCode);
+router.get('/authorized-admins', adminController.getAuthorizedAdmins);
+router.post('/authorized-admins', adminController.authorizeAdminEmail);
+router.delete('/authorized-admins/:email', adminController.revokeAuthorizedAdminEmail);
 router.delete('/users/all-members', authMiddleware, adminOnly, adminController.removeAllLoginUsers);
 
 // Gym Machines & Equipment Maintenance Section

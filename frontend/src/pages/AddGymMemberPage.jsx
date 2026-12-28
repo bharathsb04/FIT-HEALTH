@@ -24,11 +24,17 @@ import {
   Trash2,
   X,
   RotateCcw,
-  Sliders
+  Sliders,
+  Eye,
+  EyeOff,
+  Banknote,
+  CreditCard,
+  Shield
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useFitness } from '../contexts/FitnessContext';
 import { api } from '../services/api';
+import { launchRazorpayMembershipCheckout } from '../services/razorpayCheckout';
 
 export const AddGymMemberPage = ({ onNavigate }) => {
   const { user } = useAuth();
@@ -66,14 +72,25 @@ export const AddGymMemberPage = ({ onNavigate }) => {
     { id: 'gym_3', name: 'Peak Performance CrossFit', address: '88 Olympic Way, South Hub' }
   ];
 
-  const DEFAULT_PLANS = [
-    { id: 'plan_monthly', name: 'Monthly Pro Fitness', durationDays: 30, amount: 1999, tag: 'Most Popular' },
-    { id: 'plan_quarterly', name: 'Quarterly Strength & Conditioning', durationDays: 90, amount: 4999, tag: 'Best Value' },
-    { id: 'plan_annual', name: 'Annual Elite Athlete Club', durationDays: 365, amount: 14999, tag: 'VIP Access' },
-    { id: 'plan_daypass', name: 'Single Day Access Pass', durationDays: 1, amount: 299, tag: 'Trial' }
-  ];
+  const [availablePlans, setAvailablePlans] = useState([]);
+  const [allAdminPlans, setAllAdminPlans] = useState([]);
+  const [paymentMethod, setPaymentMethod] = useState('cash'); // 'cash' | 'online'
+  const [gatewayConfig, setGatewayConfig] = useState({ configured: false, gateway: 'razorpay', message: '' });
+  const [paymentError, setPaymentError] = useState('');
+  const [showManageForm, setShowManageForm] = useState(false);
+  const [editingPlanId, setEditingPlanId] = useState(null);
+  const [feeForm, setFeeForm] = useState({
+    name: '',
+    tag: '',
+    price: '',
+    durationDays: '30',
+    description: '',
+    is_active: true
+  });
+  const [savingFee, setSavingFee] = useState(false);
+  const [feeFeedback, setFeeFeedback] = useState({ type: '', text: '' });
 
-  const [availablePlans, setAvailablePlans] = useState(DEFAULT_PLANS);
+  const isAdmin = (user?.role || '').toLowerCase() === 'admin';
 
   const trainers = [
     'Coach Marcus Vance (CSCS, USAW-2)',
@@ -84,21 +101,28 @@ export const AddGymMemberPage = ({ onNavigate }) => {
 
   const loadFeeStructure = async (gymId = 'gym_1') => {
     try {
-      const res = await api.getGymFees(gymId);
-      const sourcePlans = (res?.publishedPlans && res.publishedPlans.length > 0) ? res.publishedPlans : res?.feePlans;
-      if (res && res.success && sourcePlans && sourcePlans.length > 0) {
-        const mapped = sourcePlans.map(p => ({
+      const targetGym = gymId && gymId !== 'custom' ? gymId : 'gym_1';
+      const res = await api.getGymFees(targetGym);
+      if (res && res.success) {
+        const rawAll = res.feePlans || [];
+        const rawActive = (res.publishedPlans || rawAll.filter(p => p.is_active !== false));
+        const mapPlan = (p) => ({
           id: p.id,
           name: p.name,
-          durationDays: Number(p.duration_days) || Number(p.durationDays) || 30,
-          amount: Number(p.price) || Number(p.amount) || 1999,
-          tag: p.badge || p.tag || (p.is_popular ? 'Most Popular' : '')
-        }));
-        setAvailablePlans(mapped);
+          durationDays: Number(p.duration_days ?? p.durationDays ?? 30),
+          amount: Number(p.price ?? p.amount ?? 0),
+          tag: p.badge || p.tag || (p.is_popular ? 'Most Popular' : ''),
+          description: p.description || '',
+          is_active: p.is_active !== false
+        });
 
-        // Synchronize selected plan with loaded plans if necessary
+        setAllAdminPlans(rawAll.map(mapPlan));
+        const mappedActive = rawActive.map(mapPlan);
+        setAvailablePlans(mappedActive);
+
+        // Synchronize selected plan with loaded active plans
         setFormData(prev => {
-          const match = mapped.find(p => p.id === prev.planId);
+          const match = mappedActive.find(p => p.id === prev.planId);
           if (match) {
             return {
               ...prev,
@@ -106,20 +130,134 @@ export const AddGymMemberPage = ({ onNavigate }) => {
               amount: match.amount,
               durationDays: match.durationDays
             };
-          } else if (mapped.length > 0) {
+          } else if (mappedActive.length > 0) {
             return {
               ...prev,
-              plan: mapped[0].name,
-              planId: mapped[0].id,
-              amount: mapped[0].amount,
-              durationDays: mapped[0].durationDays
+              plan: mappedActive[0].name,
+              planId: mappedActive[0].id,
+              amount: mappedActive[0].amount,
+              durationDays: mappedActive[0].durationDays
             };
           }
           return prev;
         });
       }
     } catch (err) {
-      console.warn('Could not load custom fee structure, using active plans:', err.message);
+      console.warn('Could not load fee structure:', err.message);
+    }
+  };
+
+  const resetFeeForm = () => {
+    setEditingPlanId(null);
+    setFeeForm({ name: '', tag: '', price: '', durationDays: '30', description: '', is_active: true });
+  };
+
+  const handleOpenAddFee = () => {
+    resetFeeForm();
+    setFeeFeedback({ type: '', text: '' });
+    setShowManageForm(true);
+  };
+
+  const handleOpenEditFee = (plan) => {
+    setEditingPlanId(plan.id);
+    setFeeForm({
+      name: plan.name || '',
+      tag: plan.tag || '',
+      price: String(plan.amount ?? 0),
+      durationDays: String(plan.durationDays ?? 30),
+      description: plan.description || '',
+      is_active: plan.is_active !== false
+    });
+    setFeeFeedback({ type: '', text: '' });
+    setShowManageForm(true);
+  };
+
+  const handleSaveFeePlan = async (e) => {
+    e.preventDefault();
+    setFeeFeedback({ type: '', text: '' });
+    const cleanName = feeForm.name.trim();
+    const numPrice = Number(feeForm.price);
+    const numDuration = Number(feeForm.durationDays);
+
+    if (!cleanName) {
+      setFeeFeedback({ type: 'error', text: 'Plan name is required.' });
+      return;
+    }
+    if (feeForm.price === '' || isNaN(numPrice) || numPrice < 0) {
+      setFeeFeedback({ type: 'error', text: 'Price must be 0 or more.' });
+      return;
+    }
+    if (isNaN(numDuration) || numDuration < 1) {
+      setFeeFeedback({ type: 'error', text: 'Duration must be at least 1 day.' });
+      return;
+    }
+
+    setSavingFee(true);
+    try {
+      const targetGym = formData.gymId && formData.gymId !== 'custom' ? formData.gymId : 'gym_1';
+      const payload = {
+        gym_id: targetGym,
+        name: cleanName,
+        badge: feeForm.tag.trim(),
+        tag: feeForm.tag.trim(),
+        is_popular: feeForm.tag.trim().toLowerCase() === 'most popular',
+        price: numPrice,
+        duration_days: numDuration,
+        description: feeForm.description.trim(),
+        is_active: feeForm.is_active
+      };
+
+      const res = editingPlanId
+        ? await api.updateFeePlan(editingPlanId, payload)
+        : await api.createFeePlan(payload);
+
+      if (res && res.success) {
+        await loadFeeStructure(targetGym);
+        setFeeFeedback({ type: 'success', text: res.message || 'Fee plan saved successfully.' });
+        showToast(res.message || 'Fee plan saved successfully!', 'success');
+        setShowManageForm(false);
+        resetFeeForm();
+      } else {
+        setFeeFeedback({ type: 'error', text: res?.message || 'Failed to save fee plan.' });
+      }
+    } catch (err) {
+      setFeeFeedback({ type: 'error', text: err.message || 'Failed to save fee plan.' });
+      showToast(err.message || 'Failed to save fee plan', 'error');
+    } finally {
+      setSavingFee(false);
+    }
+  };
+
+  const handleTogglePlanActive = async (plan) => {
+    setFeeFeedback({ type: '', text: '' });
+    try {
+      const res = await api.updateFeePlan(plan.id, { is_active: !plan.is_active });
+      if (res && res.success) {
+        await loadFeeStructure(formData.gymId);
+        const msg = `"${plan.name}" is now ${!plan.is_active ? 'Active (visible to members)' : 'Hidden from members'}.`;
+        setFeeFeedback({ type: 'success', text: msg });
+        showToast(msg, 'info');
+      }
+    } catch (err) {
+      setFeeFeedback({ type: 'error', text: err.message || 'Could not update plan visibility.' });
+    }
+  };
+
+  const handleDeleteFeePlan = async (plan) => {
+    if (!window.confirm(`Are you sure you want to delete "${plan.name}"? Existing enrolled memberships will keep their original plan details.`)) {
+      return;
+    }
+    setFeeFeedback({ type: '', text: '' });
+    try {
+      const res = await api.deleteFeePlan(plan.id);
+      if (res && res.success) {
+        await loadFeeStructure(formData.gymId);
+        const msg = res.message || `Deleted "${plan.name}".`;
+        setFeeFeedback({ type: 'success', text: msg });
+        showToast(msg, 'info');
+      }
+    } catch (err) {
+      setFeeFeedback({ type: 'error', text: err.message || 'Could not delete plan.' });
     }
   };
 
@@ -147,6 +285,11 @@ export const AddGymMemberPage = ({ onNavigate }) => {
   useEffect(() => {
     loadApplications();
     loadFeeStructure(formData.gymId || 'gym_1');
+    api.getPaymentGatewayConfig()
+      .then(res => {
+        if (res && res.success) setGatewayConfig(res);
+      })
+      .catch(() => {});
   }, []);
 
   const handlePlanSelect = (selectedPlan) => {
@@ -220,6 +363,7 @@ export const AddGymMemberPage = ({ onNavigate }) => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    setPaymentError('');
     if (!formData.name || !formData.email) {
       showToast('Please provide your name and email.', 'error');
       return;
@@ -230,25 +374,89 @@ export const AddGymMemberPage = ({ onNavigate }) => {
       return;
     }
 
+    if (!formData.planId) {
+      showToast('Please select an active membership plan.', 'error');
+      return;
+    }
+
     try {
       setLoading(true);
-      const payload = {
-        ...formData,
-        isCustomGym,
+      const basePayload = {
+        name: formData.name,
+        email: formData.email,
+        phone: formData.phone,
+        gymId: formData.gymId,
         gymName: isCustomGym ? formData.gymName.trim() : formData.gymName,
-        gymLocation: isCustomGym ? (formData.gymLocation || '').trim() : formData.gymLocation
+        gymLocation: isCustomGym ? (formData.gymLocation || '').trim() : formData.gymLocation,
+        isCustomGym,
+        planId: formData.planId,
+        plan: formData.plan,
+        preferredTrainer: formData.preferredTrainer,
+        notes: formData.notes,
+        paymentMethod
       };
 
-      const res = await api.applyMembership(payload);
-      if (res && res.success) {
-        setLatestCode(res.application);
-        showToast(`Verification code generated: ${res.verificationCode}`, 'success');
+      if (paymentMethod === 'cash') {
+        const res = await api.createMembershipPaymentApplication(basePayload);
+        if (res && res.success) {
+          setLatestCode(res.application);
+          showToast(res.message || 'Cash membership application submitted! Confirm payment with admin at reception.', 'info');
+          await loadApplications();
+        } else {
+          showToast(res.message || 'Failed to submit cash application', 'error');
+        }
+        return;
+      }
+
+      // Online Payment via official Razorpay Checkout
+      const orderRes = await api.createOnlinePaymentOrder(basePayload);
+      if (!orderRes || !orderRes.success) {
+        throw new Error(orderRes?.message || 'Unable to initialize online checkout order.');
+      }
+
+      const verifyRes = await launchRazorpayMembershipCheckout({
+        orderData: orderRes,
+        gymName: basePayload.gymName,
+        planName: basePayload.plan
+      });
+
+      if (verifyRes && verifyRes.success) {
+        setLatestCode(verifyRes.application);
+        showToast(
+          `Payment verified! Verification code ${verifyRes.verificationCode} generated and emailed.`,
+          'success'
+        );
         await loadApplications();
-      } else {
-        showToast(res.message || 'Failed to submit application', 'error');
       }
     } catch (err) {
-      showToast(err.message || 'Network error submitting application', 'error');
+      const msg = err.message || 'Payment or application error occurred.';
+      setPaymentError(msg);
+      showToast(msg, 'error');
+      await loadApplications();
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleRetryOnlinePayment = async (app) => {
+    setPaymentError('');
+    try {
+      setLoading(true);
+      const orderRes = await api.createOnlinePaymentOrder({ applicationId: app.applicationId || app.id });
+      const verifyRes = await launchRazorpayMembershipCheckout({
+        orderData: orderRes,
+        gymName: app.gymName,
+        planName: app.planName || app.plan
+      });
+      if (verifyRes && verifyRes.success) {
+        setLatestCode(verifyRes.application);
+        showToast(`Payment verified! Code: ${verifyRes.verificationCode}`, 'success');
+        await loadApplications();
+      }
+    } catch (err) {
+      setPaymentError(err.message || 'Online checkout failed.');
+      showToast(err.message || 'Online checkout failed', 'error');
+      await loadApplications();
     } finally {
       setLoading(false);
     }
@@ -286,15 +494,15 @@ export const AddGymMemberPage = ({ onNavigate }) => {
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
               <span className="badge badge-success" style={{ fontSize: '10px', letterSpacing: '0.5px' }}>
-                MEMBERSHIP REGISTRATION
+                GYM FEE STRUCTURE
               </span>
-              <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>• Step 1: Generate Code</span>
+              <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>• Membership Plans &amp; Enrollment</span>
             </div>
             <h1 style={{ fontSize: '22px', fontWeight: 800, margin: 0, color: 'var(--text-primary)' }}>
-              Add Gym Member & Generate Verification Code
+              Gym Fee Structure
             </h1>
             <p style={{ fontSize: '13px', color: 'var(--text-secondary)', margin: '4px 0 0', lineHeight: 1.5 }}>
-              Enroll a member or athlete, choose a training plan, and generate a unique <strong>Verification Code</strong>. The gym administrator will enter this code in the Admin section to activate the membership.
+              View available gym membership plans and pricing in ₹ INR, select a tier, and generate your enrollment <strong>Verification Code</strong>.
             </p>
           </div>
         </div>
@@ -312,6 +520,239 @@ export const AddGymMemberPage = ({ onNavigate }) => {
           </button>
         )}
       </div>
+
+      {/* Admin-Only Manage Fees Section */}
+      {isAdmin && (
+        <div id="admin-manage-fees-section" className="card" style={{ padding: '22px', borderRadius: '16px', marginBottom: '24px', border: '1px solid rgba(34, 197, 94, 0.35)' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '16px' }}>
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Sliders size={18} color="var(--primary)" />
+                <h2 style={{ fontSize: '18px', fontWeight: 800, margin: 0, color: 'var(--text-primary)' }}>
+                  Manage Fees
+                </h2>
+                <span className="badge badge-success" style={{ fontSize: '10px' }}>ADMIN ONLY</span>
+              </div>
+              <p style={{ fontSize: '12px', color: 'var(--text-secondary)', margin: '4px 0 0' }}>
+                Add, edit, hide, or delete membership plans. Changes sync immediately to members.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleOpenAddFee}
+              className="btn btn-sm btn-primary"
+              style={{ gap: '6px', fontSize: '12px', fontWeight: 700 }}
+            >
+              <Plus size={14} /> Add Plan
+            </button>
+          </div>
+
+          {feeFeedback.text && (
+            <div
+              className="card"
+              style={{
+                padding: '10px 14px',
+                marginBottom: '14px',
+                fontSize: '12px',
+                borderRadius: '10px',
+                background: feeFeedback.type === 'error' ? 'var(--rose-subtle)' : 'rgba(34, 197, 94, 0.12)',
+                borderColor: feeFeedback.type === 'error' ? 'var(--rose)' : 'var(--primary)',
+                color: feeFeedback.type === 'error' ? 'var(--rose)' : 'var(--primary)'
+              }}
+            >
+              {feeFeedback.text}
+            </div>
+          )}
+
+          {showManageForm && (
+            <form
+              onSubmit={handleSaveFeePlan}
+              style={{
+                background: 'var(--bg-surface)',
+                border: '1px solid rgba(34, 197, 94, 0.35)',
+                borderRadius: '12px',
+                padding: '16px',
+                marginBottom: '16px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '12px'
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong style={{ fontSize: '13px', color: 'var(--primary)' }}>
+                  {editingPlanId ? 'Edit Membership Plan' : 'Add New Membership Plan'}
+                </strong>
+                <button
+                  type="button"
+                  onClick={() => { setShowManageForm(false); resetFeeForm(); }}
+                  style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer' }}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '10px' }}>
+                <div>
+                  <label className="form-label" style={{ fontSize: '11px' }}>Plan Name *</label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    placeholder="e.g. Monthly Pro Fitness"
+                    value={feeForm.name}
+                    onChange={(e) => setFeeForm({ ...feeForm, name: e.target.value })}
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="form-label" style={{ fontSize: '11px' }}>Tag (Optional)</label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    placeholder="e.g. Most Popular, Best Value"
+                    value={feeForm.tag}
+                    onChange={(e) => setFeeForm({ ...feeForm, tag: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="form-label" style={{ fontSize: '11px' }}>Price (₹ INR) *</label>
+                  <input
+                    type="number"
+                    min="0"
+                    className="form-input"
+                    placeholder="500"
+                    value={feeForm.price}
+                    onChange={(e) => setFeeForm({ ...feeForm, price: e.target.value })}
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="form-label" style={{ fontSize: '11px' }}>Duration (Days) *</label>
+                  <input
+                    type="number"
+                    min="1"
+                    className="form-input"
+                    placeholder="30"
+                    value={feeForm.durationDays}
+                    onChange={(e) => setFeeForm({ ...feeForm, durationDays: e.target.value })}
+                    required
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="form-label" style={{ fontSize: '11px' }}>Short Description</label>
+                <input
+                  type="text"
+                  className="form-input"
+                  placeholder="Brief summary of included gym access & perks"
+                  value={feeForm.description}
+                  onChange={(e) => setFeeForm({ ...feeForm, description: e.target.value })}
+                />
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={feeForm.is_active}
+                    onChange={(e) => setFeeForm({ ...feeForm, is_active: e.target.checked })}
+                  />
+                  <span>Active (visible to members)</span>
+                </label>
+
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button
+                    type="button"
+                    onClick={() => { setShowManageForm(false); resetFeeForm(); }}
+                    className="btn btn-sm btn-secondary"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingFee}
+                    className="btn btn-sm btn-primary"
+                    style={{ gap: '6px' }}
+                  >
+                    <Check size={14} />
+                    <span>{savingFee ? 'Saving...' : (editingPlanId ? 'Save Changes' : 'Create Plan')}</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          )}
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '12px' }}>
+            {allAdminPlans.map((plan) => (
+              <div
+                key={plan.id}
+                style={{
+                  background: 'var(--bg-surface)',
+                  border: plan.is_active ? '1px solid var(--border-color)' : '1px dashed rgba(244, 63, 94, 0.45)',
+                  borderRadius: '12px',
+                  padding: '14px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'space-between',
+                  gap: '10px',
+                  opacity: plan.is_active ? 1 : 0.72
+                }}
+              >
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                    <span style={{ fontSize: '10px', fontWeight: 800, color: 'var(--primary)' }}>
+                      {plan.tag || 'Standard'}
+                    </span>
+                    <span className={`badge ${plan.is_active ? 'badge-success' : 'badge-rose'}`} style={{ fontSize: '9px' }}>
+                      {plan.is_active ? 'ACTIVE' : 'HIDDEN'}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: '14px', fontWeight: 800, color: 'var(--text-primary)', marginTop: '4px' }}>
+                    {plan.name}
+                  </div>
+                  <div style={{ fontSize: '16px', fontWeight: 900, color: '#22c55e', marginTop: '2px' }}>
+                    ₹{Number(plan.amount).toLocaleString('en-IN')} <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 600 }}>/ {plan.durationDays} {plan.durationDays === 1 ? 'day' : 'days'}</span>
+                  </div>
+                  {plan.description && (
+                    <p style={{ fontSize: '11px', color: 'var(--text-secondary)', margin: '4px 0 0', lineHeight: 1.4 }}>
+                      {plan.description}
+                    </p>
+                  )}
+                </div>
+
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', borderTop: '1px solid var(--border-color)', paddingTop: '10px' }}>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenEditFee(plan)}
+                    className="btn btn-xs btn-secondary"
+                    style={{ gap: '4px', fontSize: '11px' }}
+                  >
+                    <Edit3 size={12} /> Edit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleTogglePlanActive(plan)}
+                    className="btn btn-xs btn-outline"
+                    style={{ gap: '4px', fontSize: '11px' }}
+                  >
+                    {plan.is_active ? <EyeOff size={12} /> : <Eye size={12} />}
+                    <span>{plan.is_active ? 'Hide' : 'Show'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteFeePlan(plan)}
+                    className="btn btn-xs btn-outline"
+                    style={{ gap: '4px', fontSize: '11px', color: 'var(--rose)', borderColor: 'rgba(244, 63, 94, 0.35)' }}
+                  >
+                    <Trash2 size={12} /> Delete
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Grid Layout: Active Pass Card & Form */}
       <div style={{
@@ -364,45 +805,88 @@ export const AddGymMemberPage = ({ onNavigate }) => {
                     {latestCode.email}
                   </span>
                 </div>
-                <span className={`badge ${latestCode.status === 'Active' ? 'badge-success' : 'badge-warning'}`} style={{ fontSize: '11px' }}>
-                  {latestCode.status === 'Active' ? 'Active & Enrolled' : 'Pending Admin Verification'}
+                <span className={`badge ${
+                  (latestCode.membershipStatus || latestCode.status) === 'Active'
+                    ? 'badge-success'
+                    : latestCode.paymentStatus === 'Paid'
+                      ? 'badge-primary'
+                      : 'badge-warning'
+                }`} style={{ fontSize: '11px' }}>
+                  {(latestCode.membershipStatus || latestCode.status) === 'Active'
+                    ? 'Active & Enrolled'
+                    : latestCode.paymentStatus === 'Paid'
+                      ? 'Paid • Pending Admin Activation'
+                      : (latestCode.paymentStatus || latestCode.status)}
                 </span>
               </div>
 
-              {/* Large Monospace Verification Code Display */}
-              <div style={{
-                background: 'rgba(0, 0, 0, 0.35)',
-                border: '1.5px dashed rgba(6, 182, 212, 0.45)',
-                borderRadius: '12px',
-                padding: '16px',
-                textAlign: 'center',
-                margin: '14px 0'
-              }}>
-                <div style={{ fontSize: '11px', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '1px', marginBottom: '6px' }}>
-                  Verification Code to Present to Admin
-                </div>
+              {/* Large Monospace Verification Code Display OR Pending Cash/Online Notice */}
+              {latestCode.verificationCode ? (
                 <div style={{
-                  fontSize: '28px',
-                  fontWeight: 900,
-                  fontFamily: 'monospace',
-                  letterSpacing: '2.5px',
-                  color: '#22c55e',
-                  textShadow: '0 0 16px rgba(34, 197, 94, 0.4)'
+                  background: 'rgba(0, 0, 0, 0.35)',
+                  border: '1.5px dashed rgba(6, 182, 212, 0.45)',
+                  borderRadius: '12px',
+                  padding: '16px',
+                  textAlign: 'center',
+                  margin: '14px 0'
                 }}>
-                  {latestCode.verificationCode}
+                  <div style={{ fontSize: '11px', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '1px', marginBottom: '6px' }}>
+                    Membership Verification Code (Present to Admin)
+                  </div>
+                  <div style={{
+                    fontSize: '26px',
+                    fontWeight: 900,
+                    fontFamily: 'monospace',
+                    letterSpacing: '2.5px',
+                    color: '#22c55e',
+                    textShadow: '0 0 16px rgba(34, 197, 94, 0.4)'
+                  }}>
+                    {latestCode.verificationCode}
+                  </div>
+                  <div style={{ marginTop: '10px', display: 'flex', justifyContent: 'center' }}>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyCode(latestCode.verificationCode)}
+                      className="btn btn-sm btn-secondary"
+                      style={{ fontSize: '11px', gap: '6px' }}
+                    >
+                      {copiedCode === latestCode.verificationCode ? <Check size={13} color="#22c55e" /> : <Copy size={13} />}
+                      {copiedCode === latestCode.verificationCode ? 'Copied to Clipboard!' : 'Copy Verification Code'}
+                    </button>
+                  </div>
                 </div>
-                <div style={{ marginTop: '10px', display: 'flex', justifyContent: 'center' }}>
-                  <button
-                    type="button"
-                    onClick={() => handleCopyCode(latestCode.verificationCode)}
-                    className="btn btn-sm btn-secondary"
-                    style={{ fontSize: '11px', gap: '6px' }}
-                  >
-                    {copiedCode === latestCode.verificationCode ? <Check size={13} color="#22c55e" /> : <Copy size={13} />}
-                    {copiedCode === latestCode.verificationCode ? 'Copied to Clipboard!' : 'Copy Verification Code'}
-                  </button>
+              ) : (
+                <div style={{
+                  background: 'rgba(245, 158, 11, 0.1)',
+                  border: '1.5px dashed rgba(245, 158, 11, 0.45)',
+                  borderRadius: '12px',
+                  padding: '14px',
+                  textAlign: 'center',
+                  margin: '14px 0'
+                }}>
+                  <div style={{ fontSize: '12px', fontWeight: 800, color: '#fbbf24' }}>
+                    {latestCode.paymentStatus === 'Pending Cash Payment'
+                      ? '⏳ Pending Cash Payment at Reception'
+                      : `Payment Status: ${latestCode.paymentStatus || 'Incomplete'}`}
+                  </div>
+                  <p style={{ fontSize: '11px', color: 'var(--text-secondary)', margin: '6px 0 0', lineHeight: 1.45 }}>
+                    {latestCode.paymentStatus === 'Pending Cash Payment'
+                      ? `Pay ₹${Number(latestCode.amount || 0).toLocaleString('en-IN')} cash at ${latestCode.gymName} front desk. Your verification code will appear here once the admin confirms receipt of cash.`
+                      : 'Complete verified online payment to generate your membership verification code.'}
+                  </p>
+                  {latestCode.paymentMode === 'online' && latestCode.paymentStatus !== 'Paid' && (
+                    <button
+                      type="button"
+                      onClick={() => handleRetryOnlinePayment(latestCode)}
+                      disabled={loading}
+                      className="btn btn-sm btn-primary"
+                      style={{ marginTop: '10px', fontSize: '11px' }}
+                    >
+                      Retry Razorpay Payment
+                    </button>
+                  )}
                 </div>
-              </div>
+              )}
 
               {/* Details List */}
               <div style={{ fontSize: '12px', color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -428,16 +912,42 @@ export const AddGymMemberPage = ({ onNavigate }) => {
 
                 <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid var(--border-color)', paddingBottom: '6px' }}>
                   <span>Plan Tier:</span>
-                  <strong style={{ color: 'var(--text-primary)' }}>{latestCode.plan} ({latestCode.durationDays} Days)</strong>
+                  <strong style={{ color: 'var(--text-primary)' }}>{latestCode.planName || latestCode.plan} ({latestCode.planDuration || latestCode.durationDays} Days)</strong>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid var(--border-color)', paddingBottom: '6px' }}>
                   <span>Fee / Amount:</span>
-                  <strong style={{ color: '#22c55e' }}>₹{latestCode.amount?.toLocaleString()}</strong>
+                  <strong style={{ color: '#22c55e' }}>₹{Number(latestCode.amount || 0).toLocaleString('en-IN')}</strong>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid var(--border-color)', paddingBottom: '6px' }}>
-                  <span>Trainer:</span>
-                  <strong style={{ color: 'var(--text-primary)' }}>{latestCode.preferredTrainer || 'Marcus Vance'}</strong>
+                  <span>Payment Gateway / Method:</span>
+                  <strong style={{ color: 'var(--text-primary)' }}>
+                    {latestCode.gateway ? `${latestCode.gateway} • ` : ''}{latestCode.paymentMethod || 'Pending'}
+                  </strong>
                 </div>
+                {latestCode.bankName && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid var(--border-color)', paddingBottom: '6px' }}>
+                    <span>Bank / Issuer (Gateway Reported):</span>
+                    <strong style={{ color: 'var(--cyan)' }}>{latestCode.bankName}</strong>
+                  </div>
+                )}
+                {latestCode.gatewayTransactionId && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid var(--border-color)', paddingBottom: '6px' }}>
+                    <span>Transaction ID:</span>
+                    <code style={{ color: 'var(--cyan)', fontSize: '11px' }}>{latestCode.gatewayTransactionId}</code>
+                  </div>
+                )}
+                <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid var(--border-color)', paddingBottom: '6px' }}>
+                  <span>Payment Status:</span>
+                  <strong style={{ color: latestCode.paymentStatus === 'Paid' ? '#22c55e' : '#fbbf24' }}>
+                    {latestCode.paymentStatus || 'Pending'}
+                  </strong>
+                </div>
+                {latestCode.expiresAt && (latestCode.membershipStatus === 'Active' || latestCode.status === 'Active') && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid var(--border-color)', paddingBottom: '6px' }}>
+                    <span>Valid Until:</span>
+                    <strong style={{ color: '#22c55e' }}>{String(latestCode.expiresAt).split('T')[0]}</strong>
+                  </div>
+                )}
                 <div style={{ display: 'flex', justifyContent: 'space-between', paddingBottom: '4px' }}>
                   <span>Created:</span>
                   <span>{new Date(latestCode.createdAt).toLocaleDateString()}</span>
@@ -456,11 +966,20 @@ export const AddGymMemberPage = ({ onNavigate }) => {
               color: 'var(--text-secondary)',
               lineHeight: 1.5
             }}>
-              <strong style={{ color: 'var(--cyan)' }}>How to finalize membership:</strong>
+              <strong style={{ color: 'var(--cyan)' }}>Workflow Status:</strong>
               <div style={{ marginTop: '4px' }}>
-                1. Take a screenshot or copy code <strong>{latestCode.verificationCode}</strong>.<br />
-                2. Share this code with the gym administrator.<br />
-                3. Once the admin enters this code into the Admin Dashboard, your membership will become immediately active.
+                {latestCode.verificationCode ? (
+                  <>
+                    1. Payment verified — code <strong>{latestCode.verificationCode}</strong> generated.<br />
+                    2. Present this code to your gym administrator.<br />
+                    3. Once activated by Admin, your Digital Gym Pass becomes active in your Dashboard.
+                  </>
+                ) : (
+                  <>
+                    1. Application recorded as <strong>{latestCode.paymentStatus || 'Pending'}</strong>.<br />
+                    2. Verification code is generated only after verified payment or Admin cash confirmation.
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -675,6 +1194,19 @@ export const AddGymMemberPage = ({ onNavigate }) => {
                     ({availablePlans.length} active tiers)
                   </span>
                 </label>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowManageForm(true);
+                      document.getElementById('admin-manage-fees-section')?.scrollIntoView({ behavior: 'smooth' });
+                    }}
+                    className="btn btn-xs btn-outline"
+                    style={{ gap: '5px', fontSize: '11px', padding: '4px 10px', borderColor: 'rgba(34, 197, 94, 0.4)', color: 'var(--primary)' }}
+                  >
+                    <Edit3 size={12} /> Edit / Manage Fees
+                  </button>
+                )}
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '10px' }}>
                 {availablePlans.map(plan => {
@@ -706,12 +1238,22 @@ export const AddGymMemberPage = ({ onNavigate }) => {
                         ₹{Number(plan.amount).toLocaleString('en-IN')}
                       </div>
                       <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '2px' }}>
-                        {plan.durationDays} Days Access
+                        {plan.durationDays} {plan.durationDays === 1 ? 'Day' : 'Days'} Access
                       </div>
+                      {plan.description && (
+                        <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '6px', lineHeight: 1.35 }}>
+                          {plan.description}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
               </div>
+              {availablePlans.length === 0 && (
+                <div style={{ padding: '16px', textAlign: 'center', fontSize: '12px', color: 'var(--text-muted)', border: '1px dashed var(--border-color)', borderRadius: '10px', marginTop: '8px' }}>
+                  No active membership plans available right now.
+                </div>
+              )}
             </div>
 
             {/* Trainer Assignment */}
@@ -748,10 +1290,99 @@ export const AddGymMemberPage = ({ onNavigate }) => {
               />
             </div>
 
+            {/* Payment Method Selection & Order Summary */}
+            <div style={{
+              background: 'var(--bg-surface)',
+              border: '1px solid var(--border-color)',
+              borderRadius: '12px',
+              padding: '14px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '10px'
+            }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <label className="form-label" style={{ fontSize: '11px', fontWeight: 700, margin: 0 }}>
+                  Select Payment Method *
+                </label>
+                <span style={{ fontSize: '13px', fontWeight: 900, color: '#22c55e' }}>
+                  Final Fee: ₹{Number(formData.amount || 0).toLocaleString('en-IN')} ({formData.durationDays} Days)
+                </span>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                <button
+                  type="button"
+                  onClick={() => { setPaymentMethod('cash'); setPaymentError(''); }}
+                  style={{
+                    padding: '12px',
+                    borderRadius: '10px',
+                    border: paymentMethod === 'cash' ? '2px solid var(--amber)' : '1px solid var(--border-color)',
+                    background: paymentMethod === 'cash' ? 'rgba(245, 158, 11, 0.12)' : 'var(--bg-card)',
+                    color: 'var(--text-primary)',
+                    textAlign: 'left',
+                    cursor: 'pointer'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 800, fontSize: '12px', color: paymentMethod === 'cash' ? 'var(--amber)' : 'var(--text-primary)' }}>
+                    <Banknote size={15} /> Cash Payment
+                  </div>
+                  <div style={{ fontSize: '10px', color: 'var(--text-muted)', marginTop: '3px' }}>
+                    Pay ₹{Number(formData.amount || 0).toLocaleString('en-IN')} at gym reception; admin confirms receipt
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => { setPaymentMethod('online'); setPaymentError(''); }}
+                  style={{
+                    padding: '12px',
+                    borderRadius: '10px',
+                    border: paymentMethod === 'online' ? '2px solid var(--primary)' : '1px solid var(--border-color)',
+                    background: paymentMethod === 'online' ? 'rgba(34, 197, 94, 0.12)' : 'var(--bg-card)',
+                    color: 'var(--text-primary)',
+                    textAlign: 'left',
+                    cursor: 'pointer'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 800, fontSize: '12px', color: paymentMethod === 'online' ? 'var(--primary)' : 'var(--text-primary)' }}>
+                    <CreditCard size={15} /> Online Payment (Razorpay)
+                  </div>
+                  <div style={{ fontSize: '10px', color: 'var(--text-muted)', marginTop: '3px' }}>
+                    UPI, Debit/Credit Card, Net Banking, Wallets
+                  </div>
+                </button>
+              </div>
+
+              {paymentMethod === 'cash' ? (
+                <div style={{ fontSize: '11px', color: '#fbbf24', background: 'rgba(245, 158, 11, 0.08)', border: '1px solid rgba(245, 158, 11, 0.25)', borderRadius: '8px', padding: '10px' }}>
+                  <strong>Cash Payment Policy:</strong> Your application for <b>{formData.gymName || 'Selected Gym'}</b> ({formData.durationDays} Days, ₹{Number(formData.amount || 0).toLocaleString('en-IN')}) will be created as <b>Pending Cash Payment</b>. Payment must be collected and confirmed by the Gym Administrator before your membership verification code is generated.
+                </div>
+              ) : (
+                <div style={{
+                  fontSize: '11px',
+                  color: gatewayConfig.configured ? 'var(--cyan)' : 'var(--amber)',
+                  background: gatewayConfig.configured ? 'rgba(6, 182, 212, 0.08)' : 'rgba(245, 158, 11, 0.08)',
+                  border: `1px solid ${gatewayConfig.configured ? 'rgba(6, 182, 212, 0.25)' : 'rgba(245, 158, 11, 0.35)'}`,
+                  borderRadius: '8px',
+                  padding: '10px'
+                }}>
+                  {gatewayConfig.configured
+                    ? 'Verified Razorpay Checkout: Supports UPI, Debit/Credit Cards, Net Banking, and Wallets. Signature & payment status are verified server-side before generating your code.'
+                    : (gatewayConfig.message || 'Razorpay API keys (RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET) are not configured on the backend yet. Configure them in backend/.env for online payments, or choose Cash Payment.')}
+                </div>
+              )}
+
+              {paymentError && (
+                <div style={{ fontSize: '11px', color: 'var(--rose)', background: 'var(--rose-subtle)', border: '1px solid var(--rose)', borderRadius: '8px', padding: '10px' }}>
+                  {paymentError}
+                </div>
+              )}
+            </div>
+
             {/* Submit Button */}
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || (paymentMethod === 'online' && !gatewayConfig.configured)}
               className="btn btn-primary"
               style={{
                 marginTop: '8px',
@@ -768,12 +1399,14 @@ export const AddGymMemberPage = ({ onNavigate }) => {
               {loading ? (
                 <>
                   <RefreshCw size={16} className="spin" />
-                  Generating Verification Code...
+                  {paymentMethod === 'online' ? 'Processing Razorpay Checkout...' : 'Submitting Cash Application...'}
                 </>
               ) : (
                 <>
-                  <Sparkles size={16} />
-                  Generate Verification Code & Submit Application
+                  {paymentMethod === 'online' ? <CreditCard size={16} /> : <Banknote size={16} />}
+                  {paymentMethod === 'online'
+                    ? `Pay ₹${Number(formData.amount || 0).toLocaleString('en-IN')} Online via Razorpay`
+                    : `Submit Cash Payment Request (₹${Number(formData.amount || 0).toLocaleString('en-IN')})`}
                 </>
               )}
             </button>
@@ -864,12 +1497,12 @@ export const AddGymMemberPage = ({ onNavigate }) => {
                           fontFamily: 'monospace',
                           fontSize: '14px',
                           fontWeight: 800,
-                          color: 'var(--text-primary)'
+                          color: app.verificationCode ? 'var(--text-primary)' : 'var(--amber)'
                         }}>
-                          {app.verificationCode}
+                          {app.verificationCode || app.paymentStatus || 'Awaiting Payment'}
                         </span>
                         <span className={`badge ${isActive ? 'badge-success' : 'badge-warning'}`} style={{ fontSize: '10px' }}>
-                          {app.status}
+                          {app.membershipStatus || app.status}
                         </span>
                         {app.isCustomGym && (
                           <span className="badge badge-primary" style={{ fontSize: '9px', padding: '1px 5px', gap: '2px', display: 'inline-flex', alignItems: 'center' }}>
@@ -879,10 +1512,10 @@ export const AddGymMemberPage = ({ onNavigate }) => {
                         )}
                       </div>
                       <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                        {app.name} • {app.plan} • <strong>{app.gymName}</strong>
-                        {app.gymLocation && (
-                          <span style={{ color: 'var(--text-muted)', marginLeft: '4px' }}>
-                            ({app.gymLocation})
+                        {app.name} • {app.planName || app.plan} (₹{Number(app.amount || 0).toLocaleString('en-IN')}) • <strong>{app.gymName}</strong>
+                        {app.gatewayTransactionId && (
+                          <span style={{ color: 'var(--cyan)', marginLeft: '6px', fontFamily: 'monospace', fontSize: '11px' }}>
+                            [{app.gatewayTransactionId}]
                           </span>
                         )}
                       </div>
@@ -893,15 +1526,17 @@ export const AddGymMemberPage = ({ onNavigate }) => {
                     <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
                       {new Date(app.createdAt).toLocaleDateString()}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => handleCopyCode(app.verificationCode)}
-                      className="btn btn-sm btn-secondary"
-                      style={{ fontSize: '11px', padding: '5px 10px', gap: '4px' }}
-                    >
-                      {copiedCode === app.verificationCode ? <Check size={12} color="#22c55e" /> : <Copy size={12} />}
-                      {copiedCode === app.verificationCode ? 'Copied' : 'Copy'}
-                    </button>
+                    {app.verificationCode && (
+                      <button
+                        type="button"
+                        onClick={() => handleCopyCode(app.verificationCode)}
+                        className="btn btn-sm btn-secondary"
+                        style={{ fontSize: '11px', padding: '5px 10px', gap: '4px' }}
+                      >
+                        {copiedCode === app.verificationCode ? <Check size={12} color="#22c55e" /> : <Copy size={12} />}
+                        {copiedCode === app.verificationCode ? 'Copied' : 'Copy'}
+                      </button>
+                    )}
                     {isCurrent ? null : (
                       <button
                         type="button"

@@ -324,6 +324,11 @@ export const AdminDashboardPage = ({ initialSubTab }) => {
   const [deletingMember, setDeletingMember] = useState(false);
   const [memberToDelete, setMemberToDelete] = useState(null);
 
+  // Authorized Admin Registration Emails State
+  const [authorizedAdmins, setAuthorizedAdmins] = useState([]);
+  const [newAdminEmail, setNewAdminEmail] = useState('');
+  const [savingAuthorizedAdmin, setSavingAuthorizedAdmin] = useState(false);
+
   const fetchDashboard = async () => {
     try {
       setLoading(true);
@@ -367,6 +372,7 @@ export const AdminDashboardPage = ({ initialSubTab }) => {
       fetchAdminNotesOnly();
       fetchEquipmentOnly();
       fetchPendingApplicants();
+      fetchAuthorizedAdmins();
     } catch (err) {
       showToast('Error loading gym admin data: ' + err.message, 'error');
     } finally {
@@ -425,6 +431,49 @@ export const AdminDashboardPage = ({ initialSubTab }) => {
     }
   };
 
+  const fetchAuthorizedAdmins = async () => {
+    try {
+      const res = await api.getAuthorizedAdmins();
+      if (res && res.success) {
+        setAuthorizedAdmins(res.authorizedAdmins || []);
+      }
+    } catch (_) {}
+  };
+
+  const handleAuthorizeAdminEmail = async (e) => {
+    e.preventDefault();
+    const clean = newAdminEmail.trim().toLowerCase();
+    if (!clean || !clean.includes('@')) {
+      showToast('Please enter a valid administrator email address.', 'warning');
+      return;
+    }
+    setSavingAuthorizedAdmin(true);
+    try {
+      const res = await api.authorizeAdminEmail(clean, 'Authorized via Admin Console');
+      if (res && res.success) {
+        showToast(res.message || `${clean} authorized for Admin Sign Up`, 'success');
+        setNewAdminEmail('');
+        fetchAuthorizedAdmins();
+      }
+    } catch (err) {
+      showToast(err.message || 'Failed to authorize admin email', 'error');
+    } finally {
+      setSavingAuthorizedAdmin(false);
+    }
+  };
+
+  const handleRevokeAdminEmail = async (emailToRevoke) => {
+    try {
+      const res = await api.revokeAuthorizedAdminEmail(emailToRevoke);
+      if (res && res.success) {
+        showToast(res.message || `Removed ${emailToRevoke}`, 'info');
+        fetchAuthorizedAdmins();
+      }
+    } catch (err) {
+      showToast(err.message || 'Failed to remove authorized admin email', 'error');
+    }
+  };
+
   const handleVerifyMemberCode = async (codeToVerify) => {
     const targetCode = (codeToVerify || memberVerificationCode).trim();
     if (!targetCode) {
@@ -456,6 +505,41 @@ export const AdminDashboardPage = ({ initialSubTab }) => {
       }
     } catch (err) {
       showToast(err.message || 'Failed to verify member code', 'error');
+    } finally {
+      setVerifyingMemberCode(false);
+    }
+  };
+
+  const handleConfirmCashPayment = async (app) => {
+    const appId = app.applicationId || app.id;
+    try {
+      setVerifyingMemberCode(true);
+      const res = await api.confirmAdminCashPayment(appId, 'Confirmed at Gym Front Desk');
+      if (res && res.success) {
+        showToast(res.message || `Cash confirmed! Verification code: ${res.verificationCode}`, 'success');
+        await fetchPendingApplicants();
+      } else {
+        showToast(res?.message || 'Cash confirmation failed', 'error');
+      }
+    } catch (err) {
+      showToast(err.message || 'Failed to confirm cash payment', 'error');
+    } finally {
+      setVerifyingMemberCode(false);
+    }
+  };
+
+  const handleRejectApplication = async (app) => {
+    const appId = app.applicationId || app.id;
+    if (!window.confirm(`Reject membership application for ${app.name}?`)) return;
+    try {
+      setVerifyingMemberCode(true);
+      const res = await api.rejectMembershipApplication(appId, 'Rejected by Gym Administrator');
+      if (res && res.success) {
+        showToast(res.message || 'Application rejected', 'info');
+        await fetchPendingApplicants();
+      }
+    } catch (err) {
+      showToast(err.message || 'Failed to reject application', 'error');
     } finally {
       setVerifyingMemberCode(false);
     }
@@ -2143,8 +2227,8 @@ export const AdminDashboardPage = ({ initialSubTab }) => {
                 </div>
               )}
 
-              {/* Pending Applicants Queue */}
-              {pendingApplicants && pendingApplicants.filter(p => p.status === 'Pending Admin Verification').length > 0 && (
+              {/* Pending Applicants Queue (Cash Confirmation + Online Payment Verification + Activation) */}
+              {pendingApplicants && pendingApplicants.filter(p => p.status !== 'Active' && p.membershipStatus !== 'Active' && p.status !== 'Rejected' && p.membershipStatus !== 'Rejected').length > 0 && (
                 <div style={{ marginTop: '16px', borderTop: '1px solid rgba(34, 197, 94, 0.2)', paddingTop: '12px' }}>
                   <div
                     onClick={() => setShowPendingQueue(!showPendingQueue)}
@@ -2160,8 +2244,8 @@ export const AdminDashboardPage = ({ initialSubTab }) => {
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                       <Clock size={14} color="#eab308" />
-                      Pending Verification Applications (
-                      {pendingApplicants.filter(p => p.status === 'Pending Admin Verification').length})
+                      Pending Membership &amp; Payment Queue (
+                      {pendingApplicants.filter(p => p.status !== 'Active' && p.membershipStatus !== 'Active' && p.status !== 'Rejected' && p.membershipStatus !== 'Rejected').length})
                     </div>
                     {showPendingQueue ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                   </div>
@@ -2169,69 +2253,181 @@ export const AdminDashboardPage = ({ initialSubTab }) => {
                   {showPendingQueue && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '10px' }}>
                       {pendingApplicants
-                        .filter(p => p.status === 'Pending Admin Verification')
-                        .map(app => (
-                          <div
-                            key={app.id}
-                            style={{
-                              padding: '10px 12px',
-                              borderRadius: '8px',
-                              background: 'var(--bg-surface)',
-                              border: '1px solid var(--border-color)',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'space-between',
-                              flexWrap: 'wrap',
-                              gap: '8px'
-                            }}
-                          >
-                            <div>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                <strong style={{ fontSize: '13px' }}>{app.name}</strong>
-                                <span style={{
-                                  fontFamily: 'monospace',
-                                  fontSize: '12px',
-                                  fontWeight: 800,
-                                  color: '#22c55e',
-                                  background: 'rgba(34, 197, 94, 0.1)',
-                                  padding: '2px 6px',
-                                  borderRadius: '4px'
-                                }}>
-                                  {app.verificationCode}
-                                </span>
-                                {app.isCustomGym && (
-                                  <span className="badge badge-primary" style={{ fontSize: '9px', padding: '1px 5px' }}>
-                                    CUSTOM GYM TAG
+                        .filter(p => p.status !== 'Active' && p.membershipStatus !== 'Active' && p.status !== 'Rejected' && p.membershipStatus !== 'Rejected')
+                        .map(app => {
+                          const isPaid = app.paymentStatus === 'Paid';
+                          const isPendingCash = app.paymentStatus === 'Pending Cash Payment';
+                          return (
+                            <div
+                              key={app.id}
+                              style={{
+                                padding: '12px 14px',
+                                borderRadius: '10px',
+                                background: 'var(--bg-surface)',
+                                border: isPaid ? '1px solid rgba(34, 197, 94, 0.35)' : '1px solid rgba(245, 158, 11, 0.35)',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                flexWrap: 'wrap',
+                                gap: '10px'
+                              }}
+                            >
+                              <div style={{ minWidth: '240px', flex: 1 }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                  <strong style={{ fontSize: '13px' }}>{app.name}</strong>
+                                  <span className={`badge ${isPaid ? 'badge-success' : 'badge-warning'}`} style={{ fontSize: '10px' }}>
+                                    {app.paymentStatus || app.status}
                                   </span>
-                                )}
+                                  {app.verificationCode && (
+                                    <span style={{
+                                      fontFamily: 'monospace',
+                                      fontSize: '12px',
+                                      fontWeight: 800,
+                                      color: '#22c55e',
+                                      background: 'rgba(34, 197, 94, 0.1)',
+                                      padding: '2px 6px',
+                                      borderRadius: '4px'
+                                    }}>
+                                      {app.verificationCode}
+                                    </span>
+                                  )}
+                                  {app.isCustomGym && (
+                                    <span className="badge badge-primary" style={{ fontSize: '9px', padding: '1px 5px' }}>
+                                      CUSTOM GYM TAG
+                                    </span>
+                                  )}
+                                </div>
+                                <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '3px', lineHeight: 1.45 }}>
+                                  {app.email} • <b>{app.planName || app.plan}</b> (₹{Number(app.amount || 0).toLocaleString('en-IN')}, {app.planDuration || app.durationDays}d) • <strong>{app.gymName}</strong>
+                                  <br />
+                                  <span>
+                                    Gateway/Method: <b>{app.gateway ? `${app.gateway} • ` : ''}{app.paymentMethod || 'N/A'}</b>
+                                    {app.bankName && <> • Bank: <b style={{ color: 'var(--cyan)' }}>{app.bankName}</b></>}
+                                    {app.gatewayTransactionId && <> • Txn: <code style={{ color: 'var(--cyan)' }}>{app.gatewayTransactionId}</code></>}
+                                    {' • '}{new Date(app.createdAt).toLocaleDateString()}
+                                  </span>
+                                </div>
                               </div>
-                              <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                                {app.email} • {app.plan} • <strong>{app.gymName}</strong>
-                                {app.gymLocation && (
-                                  <span style={{ color: 'var(--text-muted)', marginLeft: '4px' }}>
-                                    ({app.gymLocation})
-                                  </span>
+
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                {isPendingCash && !isPaid && (
+                                  <button
+                                    type="button"
+                                    disabled={verifyingMemberCode}
+                                    onClick={() => handleConfirmCashPayment(app)}
+                                    className="btn btn-sm"
+                                    style={{ fontSize: '11px', padding: '6px 12px', gap: '4px', background: 'var(--amber)', color: '#0b0f19', fontWeight: 800 }}
+                                  >
+                                    <Banknote size={13} />
+                                    Confirm Cash Payment
+                                  </button>
                                 )}
-                                {' • '}{new Date(app.createdAt).toLocaleDateString()}
+
+                                {isPaid && app.verificationCode && (
+                                  <button
+                                    type="button"
+                                    disabled={verifyingMemberCode}
+                                    onClick={() => handleVerifyMemberCode(app.verificationCode)}
+                                    className="btn btn-sm btn-primary"
+                                    style={{ fontSize: '11px', padding: '6px 12px', gap: '4px' }}
+                                  >
+                                    <ShieldCheck size={13} />
+                                    Activate Membership
+                                  </button>
+                                )}
+
+                                <button
+                                  type="button"
+                                  disabled={verifyingMemberCode}
+                                  onClick={() => handleRejectApplication(app)}
+                                  className="btn btn-sm btn-outline"
+                                  style={{ fontSize: '11px', padding: '6px 10px', color: 'var(--rose)', borderColor: 'rgba(244, 63, 94, 0.35)' }}
+                                >
+                                  Reject
+                                </button>
                               </div>
                             </div>
-
-                            <button
-                              type="button"
-                              disabled={verifyingMemberCode}
-                              onClick={() => handleVerifyMemberCode(app.verificationCode)}
-                              className="btn btn-sm btn-primary"
-                              style={{ fontSize: '11px', padding: '5px 12px', gap: '4px' }}
-                            >
-                              <ShieldCheck size={12} />
-                              Verify & Enroll
-                            </button>
-                          </div>
-                        ))}
+                          );
+                        })}
                     </div>
                   )}
                 </div>
               )}
+            </div>
+
+            {/* AUTHORIZED ADMIN EMAILS (ADMIN ONLY) */}
+            <div
+              className="card"
+              style={{
+                padding: '16px 20px',
+                marginBottom: '20px',
+                background: 'linear-gradient(135deg, rgba(245, 158, 11, 0.08) 0%, rgba(15, 23, 42, 0.95) 100%)',
+                border: '1px solid rgba(245, 158, 11, 0.28)'
+              }}
+            >
+              <div className="flex-between" style={{ marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <ShieldCheck size={17} color="var(--amber)" />
+                  <h4 style={{ fontSize: '14px', fontWeight: 800, color: 'var(--amber)' }}>
+                    Authorized Admin Registration Emails
+                  </h4>
+                </div>
+                <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                  Only authorized emails can request Admin Portal Sign-Up OTP codes
+                </span>
+              </div>
+
+              <form onSubmit={handleAuthorizeAdminEmail} style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '12px' }}>
+                <input
+                  type="email"
+                  className="form-input"
+                  placeholder="Enter new admin email to authorize (e.g. manager@gmail.com)"
+                  value={newAdminEmail}
+                  onChange={(e) => setNewAdminEmail(e.target.value)}
+                  style={{ flex: 1, minWidth: '220px', height: '38px', fontSize: '12px' }}
+                  required
+                />
+                <button
+                  type="submit"
+                  disabled={savingAuthorizedAdmin}
+                  className="btn btn-sm"
+                  style={{ background: 'var(--amber)', color: '#0b0f19', fontWeight: 800, height: '38px', padding: '0 14px', gap: '6px' }}
+                >
+                  <Plus size={14} />
+                  <span>{savingAuthorizedAdmin ? 'Authorizing...' : 'Authorize Admin Email'}</span>
+                </button>
+              </form>
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                {authorizedAdmins.map((item) => (
+                  <div
+                    key={item.email}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                      padding: '5px 10px',
+                      borderRadius: '8px',
+                      background: 'var(--bg-surface)',
+                      border: '1px solid var(--border-color)',
+                      fontSize: '11px'
+                    }}
+                  >
+                    <Mail size={12} color="var(--amber)" />
+                    <span style={{ fontWeight: 700, color: 'var(--text-primary)' }}>{item.email}</span>
+                    {(item.source === 'database' || item.source === 'firestore') && (
+                      <button
+                        type="button"
+                        onClick={() => handleRevokeAdminEmail(item.email)}
+                        title="Revoke authorization"
+                        style={{ background: 'none', border: 'none', color: 'var(--rose)', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
             </div>
 
             {/* Search & Filter Controls */}

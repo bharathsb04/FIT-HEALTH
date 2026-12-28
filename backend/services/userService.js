@@ -393,6 +393,157 @@ function sanitizeUser(user) {
   return safeUser;
 }
 
+/**
+ * Checks whether an email address is backend-authorized for Admin registration.
+ * Checks env var AUTHORIZED_ADMIN_EMAILS, configured SMTP_USER, local DB, and Firestore.
+ */
+async function isEmailAuthorizedForAdmin(email, { isTest = false } = {}) {
+  const cleanEmail = normalizeEmail(email);
+  if (!cleanEmail) return false;
+
+  const envAllowlist = (process.env.AUTHORIZED_ADMIN_EMAILS || '')
+    .split(',')
+    .map(e => normalizeEmail(e))
+    .filter(Boolean);
+
+  const staticAllowed = new Set([
+    normalizeEmail(process.env.SMTP_USER || process.env.SMTP_EMAIL || ''),
+    ...envAllowlist,
+    ...(isTest ? ['admin@fithealth.io'] : [])
+  ].filter(Boolean));
+
+  if (staticAllowed.has(cleanEmail)) return true;
+
+  // Check local authorizedAdmins collection
+  const localMatch = db.findOne('authorizedAdmins', a => normalizeEmail(a.email) === cleanEmail && a.active !== false);
+  if (localMatch) return true;
+
+  // Check Cloud Firestore authorizedAdmins collection
+  try {
+    const firestore = getFirestore();
+    if (firestore) {
+      const safeId = cleanEmail.replace(/[^a-zA-Z0-9]/g, '_');
+      const docSnap = await withTimeout(firestore.collection('authorizedAdmins').doc(safeId).get(), 2500);
+      if (docSnap.exists && docSnap.data()?.active !== false) {
+        const record = { id: docSnap.id, ...docSnap.data() };
+        try {
+          if (!db.findOne('authorizedAdmins', a => normalizeEmail(a.email) === cleanEmail)) {
+            db.create('authorizedAdmins', record);
+          }
+        } catch (_) {}
+        return true;
+      }
+      const querySnap = await withTimeout(
+        firestore.collection('authorizedAdmins').where('normalizedEmail', '==', cleanEmail).limit(1).get(),
+        2500
+      );
+      if (!querySnap.empty && querySnap.docs[0].data()?.active !== false) {
+        return true;
+      }
+    }
+  } catch (err) {
+    console.warn('[User Service] Firestore authorizedAdmins lookup warning:', err.message);
+  }
+
+  return false;
+}
+
+async function listAuthorizedAdmins() {
+  const records = new Map();
+  const addEntry = (email, source, note = '', addedAt = null) => {
+    const clean = normalizeEmail(email);
+    if (!clean) return;
+    if (!records.has(clean)) {
+      records.set(clean, { email: clean, source, note, addedAt });
+    }
+  };
+
+  const smtpUser = normalizeEmail(process.env.SMTP_USER || process.env.SMTP_EMAIL || '');
+  if (smtpUser) addEntry(smtpUser, 'system_smtp', 'Primary Facility SMTP Owner');
+
+  (process.env.AUTHORIZED_ADMIN_EMAILS || '')
+    .split(',')
+    .map(e => normalizeEmail(e))
+    .filter(Boolean)
+    .forEach(e => addEntry(e, 'env_allowlist', 'Configured via environment allowlist'));
+
+  (db.getCollection('authorizedAdmins') || [])
+    .filter(a => a.active !== false)
+    .forEach(a => addEntry(a.email, 'database', a.note || 'Authorized by Admin', a.createdAt));
+
+  try {
+    const firestore = getFirestore();
+    if (firestore) {
+      const snap = await withTimeout(firestore.collection('authorizedAdmins').get(), 2500);
+      snap.docs.forEach(doc => {
+        const d = doc.data();
+        if (d && d.active !== false && d.email) {
+          addEntry(d.email, 'firestore', d.note || 'Authorized by Admin', d.createdAt);
+        }
+      });
+    }
+  } catch (_) {}
+
+  return Array.from(records.values());
+}
+
+async function addAuthorizedAdmin(email, addedBy = 'admin', note = '') {
+  const cleanEmail = normalizeEmail(email);
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('Please provide a valid email address.');
+  }
+
+  const safeId = cleanEmail.replace(/[^a-zA-Z0-9]/g, '_');
+  const record = {
+    id: safeId,
+    email: cleanEmail,
+    normalizedEmail: cleanEmail,
+    active: true,
+    addedBy,
+    note: String(note || 'Authorized by Gym Administrator').trim(),
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString()
+  };
+
+  const existing = db.findOne('authorizedAdmins', a => normalizeEmail(a.email) === cleanEmail);
+  if (existing) {
+    db.update('authorizedAdmins', existing.id, record);
+  } else {
+    db.create('authorizedAdmins', record);
+  }
+
+  try {
+    const firestore = getFirestore();
+    if (firestore) {
+      await withTimeout(firestore.collection('authorizedAdmins').doc(safeId).set(record, { merge: true }), 2500);
+    }
+  } catch (err) {
+    console.warn('[User Service] Firestore addAuthorizedAdmin warning:', err.message);
+  }
+
+  return record;
+}
+
+async function removeAuthorizedAdmin(email) {
+  const cleanEmail = normalizeEmail(email);
+  if (!cleanEmail) return false;
+
+  const existing = db.findOne('authorizedAdmins', a => normalizeEmail(a.email) === cleanEmail);
+  if (existing) {
+    db.delete('authorizedAdmins', existing.id);
+  }
+
+  try {
+    const firestore = getFirestore();
+    if (firestore) {
+      const safeId = cleanEmail.replace(/[^a-zA-Z0-9]/g, '_');
+      await withTimeout(firestore.collection('authorizedAdmins').doc(safeId).delete(), 2500);
+    }
+  } catch (_) {}
+
+  return true;
+}
+
 module.exports = {
   normalizeEmail,
   normalizeMobile,
@@ -402,6 +553,10 @@ module.exports = {
   findUserById,
   isEmailTaken,
   isMobileTaken,
+  isEmailAuthorizedForAdmin,
+  listAuthorizedAdmins,
+  addAuthorizedAdmin,
+  removeAuthorizedAdmin,
   saveUser,
   updateUser,
   sanitizeUser

@@ -55,7 +55,7 @@ export const Sidebar = () => {
 
   const allNavItems = [
     { key: 'dashboard', label: 'Dashboard', icon: Home, interface: 'core' },
-    { key: 'add-member', label: isAdmin ? 'Add Gym Member' : 'ADD GYM', icon: Building2, interface: 'core', badge: 'ENROLL' },
+    { key: 'add-member', label: 'Gym Fee Structure', icon: Building2, interface: 'core', badge: 'ENROLL' },
     { key: 'members', label: 'Gym Members', icon: Users, interface: 'admin', adminTarget: 'members' },
     { key: 'fees', label: 'GYM FEES STRUCTURE', icon: Banknote, interface: 'admin', adminTarget: 'fees' },
     { key: 'maintenance', label: 'Gym Maintenance', icon: Wrench, interface: 'admin' },
